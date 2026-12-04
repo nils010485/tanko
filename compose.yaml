@@ -1,11 +1,11 @@
 # Production (srv-mangas). L'image est epinglee par tag git : la CI reecrit cette
 # ligne a chaque tag (job gitops:bump) et Arcane deploie via son Git Sync. Le sync
 # remplace ce dossier a chaque passage : donnees, bibliotheque et secrets vivent
-# hors du projet, injectes par les variables d'environnement du sync Arcane.
+# hors du projet, injectes par les variables d'environnement du sync Arcane. Pas de
+# build: : compose construirait au lieu de tirer si l'image venait a manquer localement.
 services:
   tanko:
     image: registry.begou.dev/root/tanko:96bdbc6a
-    build: .
     container_name: tanko
     restart: unless-stopped
     labels:
