@@ -83,6 +83,8 @@ gitops:bump:
     ARCANE_AGENT_ID: d653963e-6fb2-4898-8ae6-93c3d3617429
   script:
     - apk add --no-cache git curl jq
+    # arcane.angel est servi par le CA interne : le root (variable CI de type fichier) entre dans le bundle de curl.
+    - cat "$INTERNAL_CA" >> /etc/ssl/certs/ca-certificates.crt
     - git clone -q --depth 50 "https://oauth2:${GITOPS_PUSH_TOKEN}@gitlab.begou.dev/root/tanko.git" repo
     - cd repo
     - git config user.name "gitlab-ci"
