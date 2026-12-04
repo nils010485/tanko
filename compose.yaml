@@ -1,0 +1,31 @@
+# Production (srv-mangas). L'image est epinglee par tag git : la CI reecrit cette
+# ligne a chaque tag (job gitops:bump) et Arcane deploie via son Git Sync. Le sync
+# remplace ce dossier a chaque passage : donnees, bibliotheque et secrets vivent
+# hors du projet, injectes par les variables d'environnement du sync Arcane.
+services:
+  tanko:
+    image: registry.begou.dev/root/tanko:96bdbc6a
+    build: .
+    container_name: tanko
+    restart: unless-stopped
+    labels:
+      wud.watch: "false"
+    ports:
+      - "127.0.0.1:${TANKO_PORT:-8080}:8080"
+    environment:
+      CHAPTER_FORMAT: cbz
+      DOWNLOAD_CONCURRENCY: "2"
+      DOWNLOAD_THROTTLE_MS: "250"
+      PREFERRED_LANGUAGES: en
+      IMPORT_PATH: /biblio
+      IMPORT_AUTO_CONFIRM: auto
+      IMPORT_AUTO_DOWNLOAD: "0"
+      TZ: Europe/Paris
+      OIDC_ISSUER: https://sso.begou.dev/application/o/tanko/
+      OIDC_CLIENT_ID: tanko
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
+      OIDC_PUBLIC_URL: ${OIDC_PUBLIC_URL:-https://mangas.angel:8080}
+      OIDC_ALLOWED_GROUPS: tanko
+    volumes:
+      - ${TANKO_DATA_DIR:-./data}:/data
+      - ${TANKO_BIBLIO_DIR:-./biblio}:/biblio

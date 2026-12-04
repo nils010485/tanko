@@ -62,6 +62,20 @@ container.
 Podman works too: the image is OCI-compatible, `podman build -t tanko .` or
 `podman-compose up -d` with the same compose file.
 
+### Production deployment (GitOps)
+
+`compose.yaml` is the production stack: the image is **pinned by git tag** and the
+`gitops:bump` job rewrites that line on every tag, then fires the Arcane webhook
+(`ARCANE_WEBHOOK_TANKO`). The Arcane agent on the host runs a *Git Sync Pull* on
+`main` (Auto Sync every 15 min, Pull Image After Sync, Redeploy After Sync). Rollback
+= `git revert` of the bump commit.
+
+The sync replaces the project directory on every run, so nothing untracked lives
+there: data (`/data`), the library (`/biblio`), the published port and the OIDC
+secret come from the sync's environment variables (`TANKO_DATA_DIR`,
+`TANKO_BIBLIO_DIR`, `TANKO_PORT`, `OIDC_CLIENT_SECRET`, `OIDC_PUBLIC_URL`). WUD only
+watches the Arcane containers themselves; the app carries `wud.watch: "false"`.
+
 Building from GitHub without cloning:
 
 ```bash
