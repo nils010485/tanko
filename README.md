@@ -73,8 +73,7 @@ Podman works too: the image is OCI-compatible, `podman build -t tanko .` or
 The sync replaces the project directory on every run, so nothing untracked lives
 there: data (`/data`), the library (`/biblio`), the published port and the OIDC
 secret come from the sync's environment variables (`TANKO_DATA_DIR`,
-`TANKO_BIBLIO_DIR`, `TANKO_PORT`, `OIDC_CLIENT_SECRET`, `OIDC_PUBLIC_URL`). WUD only
-watches the Arcane containers themselves; the app carries `wud.watch: "false"`.
+`TANKO_BIBLIO_DIR`, `TANKO_PORT`, `OIDC_CLIENT_SECRET`, `OIDC_PUBLIC_URL`).
 
 Building from GitHub without cloning:
 
