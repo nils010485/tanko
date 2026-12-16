@@ -7,6 +7,7 @@ import { AsuraScansConnector } from './asurascans.js';
 import { AzoraFlyConnector } from './azorofly.js';
 import { BilibiliManhuaConnector } from './bilibili.js';
 import { BlackArmyConnector } from './blackarmy.js';
+import { CoffeeMangaConnector } from './coffeemanga.js';
 import { comick as comickConnector } from './comick.js';
 import { ComizyConnector } from './comizy.js';
 import { config } from './config.js';
@@ -29,6 +30,7 @@ import { MangalibConnector } from './mangalib.js';
 import { MangaPillConnector } from './mangapill.js';
 import { MangastreamConnector } from './mangastream.js';
 import { MangaToonConnector } from './mangatoon.js';
+import { MgKomikConnector } from './mgkomik.js';
 import { NatsuOneConnector } from './natsuone.js';
 import { ShoujoHeartsConnector } from './shoujohearts.js';
 import { TappytoonConnector } from './tappytoon.js';
@@ -88,7 +90,7 @@ export function createNativeConnectors(): SourceAdapter[] {
             config('aquareader', {
                 id: 'aquareader',
                 label: 'Aqua Manga',
-                base: 'https://aquareader.org',
+                base: 'https://aquamanga.io',
                 tags: ['manga', 'english', 'manhua'],
                 selectors: { chapters: '.aqua-ch-item', chapterAnchor: '' }
             })
@@ -126,14 +128,7 @@ export function createNativeConnectors(): SourceAdapter[] {
                 tags: ['manga', 'english']
             })
         ),
-        new MadaraConnector(
-            config('coffeemanga', {
-                id: 'coffeemanga',
-                label: 'Coffee Manga',
-                base: 'https://coffeemanga.net',
-                tags: ['manga', 'english']
-            })
-        ),
+        new CoffeeMangaConnector(),
         new MangastreamConnector(
             config('mangasusureborn', {
                 id: 'mangasusureborn',
@@ -212,14 +207,7 @@ export function createNativeConnectors(): SourceAdapter[] {
         new WebComicsAppConnector(),
         new KuMangaConnector(),
         new BilibiliManhuaConnector(),
-        new MadaraConnector(
-            config('mgkomik', {
-                id: 'mgkomik',
-                label: 'MG Komik',
-                base: 'https://id.mgkomik.cc',
-                tags: ['manga', 'indonesian']
-            })
-        ),
+        new MgKomikConnector(),
         new MadaraConnector(
             config('mangaeclipse', {
                 id: 'mangaeclipse',
@@ -261,12 +249,12 @@ export function createNativeConnectors(): SourceAdapter[] {
                 tags: ['webtoon', 'english', 'manhwa', 'adult']
             })
         ),
-        // FR aggregator, moved from manga-scantrad.net (dead) to .io; native registration shadows the dead legacy connector
+        // FR aggregator, moved from manga-scantrad.net (dead) to .com; native registration shadows the dead legacy connector
         new MadaraConnector(
             config('mangascantrad', {
                 id: 'mangascantrad',
                 label: 'Manga-Scantrad',
-                base: 'https://manga-scantrad.io',
+                base: 'https://manga-scantrad.com',
                 tags: ['manga', 'french']
             })
         )

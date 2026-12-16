@@ -13,10 +13,11 @@
  * image server https://img2.imglib.info + page.url.
  */
 
+import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
-import { SourceError } from '../types.js';
+import { errorMessage, SourceError } from '../types.js';
 import { config } from './config.js';
-import { checkHealthViaProbe, fetchJson, fetchRefererImage, noPagesError } from './http.js';
+import { checkHealthViaProbe, fetchRefererImage, fetchWithRetries, noPagesError } from './http.js';
 
 const API = 'https://api.cdnlibs.org/api';
 
@@ -75,9 +76,17 @@ export class MangalibConnector implements SourceAdapter {
         origin: 'https://mangalib.org'
     });
 
-    private api<T>(url: URL): Promise<T> {
+    private async api<T>(url: URL): Promise<T> {
         url.searchParams.append('site_id[]', '1');
-        return fetchJson<T>(url, { id: this.id, hostname: url.hostname, label: this.label, headers: { origin: this.cfg.origin, referer: this.cfg.referer } });
+        const response = await fetchWithRetries(String(url), {
+            id: this.id,
+            headers: { 'user-agent': randomUserAgent(), accept: 'application/json', origin: this.cfg.origin, referer: this.cfg.referer }
+        });
+        try {
+            return (await response.json()) as T;
+        } catch (error) {
+            throw new SourceError(`Réponse JSON invalide sur ${this.label}: ${errorMessage(error)}`, this.id);
+        }
     }
 
     async searchMangas(query: string): Promise<MangaInfo[]> {
