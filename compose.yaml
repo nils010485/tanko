@@ -5,7 +5,7 @@
 # build: : compose construirait au lieu de tirer si l'image venait a manquer localement.
 services:
   tanko:
-    image: registry.begou.dev/root/tanko:v0.7.1
+    image: registry.begou.dev/root/tanko:v0.7.2
     container_name: tanko
     restart: unless-stopped
     ports:
