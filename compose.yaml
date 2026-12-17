@@ -23,6 +23,7 @@ services:
       OIDC_CLIENT_ID: tanko
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
       OIDC_PUBLIC_URL: ${OIDC_PUBLIC_URL:-https://mangas.angel:8080}
+      OIDC_SCOPES: openid profile email
       OIDC_ALLOWED_GROUPS: tanko
     volumes:
       - ${TANKO_DATA_DIR:-./data}:/data
