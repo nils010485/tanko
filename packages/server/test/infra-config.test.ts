@@ -23,8 +23,9 @@ describe('infra configuration hardening', () => {
         expect(ci.match(/if: \$CI_COMMIT_TAG =~ \/\^v\\d\+\\\.\\d\+\\\.\\d\+\$\//g)).toHaveLength(2);
         expect(ci).toContain('npm audit --omit=dev --audit-level=high');
         expect(ci).not.toContain(`oauth2:\${GITOPS_PUSH_TOKEN}@`);
-        expect(ci).toContain(`git -c http.extraHeader="Authorization: Bearer \${GITOPS_PUSH_TOKEN}" clone`);
-        expect(ci).toContain(`git -c http.extraHeader="Authorization: Bearer \${GITOPS_PUSH_TOKEN}" push`);
+        expect(ci).toContain(`AUTH=$(printf "oauth2:%s" "$GITOPS_PUSH_TOKEN" | base64 | tr -d "\\n")`);
+        expect(ci).toContain('git -c "http.extraHeader=Authorization: Basic $AUTH" clone');
+        expect(ci).toContain('git -c "http.extraHeader=Authorization: Basic $AUTH" push');
         expect(ci).toContain('git diff --quiet && git diff --cached --quiet || git commit');
         expect(ci).toContain(`curl -fsS -X POST "https://arcane.angel/api/webhooks/trigger/\${ARCANE_WEBHOOK_TANKO}"`);
     });
