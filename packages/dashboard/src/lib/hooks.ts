@@ -4,6 +4,18 @@
 import type React from 'react';
 import { useEffect, useRef } from 'react';
 
+/** Refresh source-derived data when a sources.updated push bumps the version (live health statuses). */
+export function useOnSourcesVersion(version: number, refresh: () => Promise<unknown>): void {
+    const seen = useRef(version);
+    useEffect(() => {
+        if (version === seen.current) {
+            return;
+        }
+        seen.current = version;
+        void refresh().catch(() => undefined);
+    }, [version, refresh]);
+}
+
 /**
  * Invoke `onEscape` on Escape key presses while `active` (default: always).
  * Used by modals/dialogs as the keyboard counterpart of the backdrop click.

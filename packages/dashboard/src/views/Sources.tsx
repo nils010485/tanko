@@ -5,14 +5,14 @@
  */
 
 import type { SourceDto } from '@tanko/shared';
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { healthDot } from '../components/discover/index.js';
 import { IconChevronLeft, IconChevronRight, IconEye, IconEyeOff, IconGlobe, IconRefresh, IconSearch } from '../components/icons.js';
 import { useToast } from '../components/toast.js';
 import { Badge, Button, Card, EmptyState, ErrorBanner, IconButton, Input, SectionTitle, Spinner } from '../components/ui.js';
 import { useI18n } from '../i18n/index.js';
 import { api } from '../lib/api.js';
-import { useUnmounted } from '../lib/hooks.js';
+import { useOnSourcesVersion, useUnmounted } from '../lib/hooks.js';
 import { hideBrokenSources, recheckAllSources, sourceRank, statusLabel, statusTextClass } from '../lib/sources.js';
 
 type KindFilter = 'all' | 'native' | 'legacy';
@@ -50,15 +50,7 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
     useEffect(() => {
         void refreshSources();
     }, [refreshSources]);
-    // rolling health re-checks push sources.updated - refresh the statuses live
-    const seenVersion = useRef(sourcesVersion);
-    useEffect(() => {
-        if (sourcesVersion === seenVersion.current) {
-            return;
-        }
-        seenVersion.current = sourcesVersion;
-        void refreshSources();
-    }, [sourcesVersion, refreshSources]);
+    useOnSourcesVersion(sourcesVersion, refreshSources);
 
     const counts = useMemo(
         () => ({
@@ -174,7 +166,6 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
 
             {error && <ErrorBanner message={error} onRetry={refreshSources} />}
 
-            {/* summary */}
             <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
                 <Badge tone="zinc">{t('sources.countTotal', { n: counts.total })}</Badge>
                 <Badge tone="green">{t('sources.countOk', { n: counts.ok })}</Badge>
@@ -184,7 +175,6 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
             </div>
 
             <Card className="overflow-hidden">
-                {/* toolbar */}
                 <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2.5">
                     <div className="relative min-w-48 flex-1">
                         <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint">
@@ -217,7 +207,6 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
                     )}
                 </div>
 
-                {/* table */}
                 {!loaded ? (
                     <div className="flex items-center justify-center px-4 py-10 text-faint">
                         <Spinner />
@@ -250,7 +239,7 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
                                                     <span className="truncate font-medium" title={source.url || source.id}>
                                                         {source.label}
                                                     </span>
-                                                    {source.url && (
+                                                    {source.url && /^https?:\/\//i.test(source.url) && (
                                                         <a
                                                             href={source.url}
                                                             target="_blank"
@@ -309,7 +298,6 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
                     </div>
                 )}
 
-                {/* footer */}
                 <div className="flex items-center justify-between border-t border-line px-3 py-2 text-xs text-faint">
                     <span>{t('sources.shown', { n: filtered.length, total: sources.length })}</span>
                     {pageCount > 1 && (

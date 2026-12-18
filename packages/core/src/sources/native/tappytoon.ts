@@ -11,7 +11,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { errorMessage, SourceError } from '../types.js';
-import { checkHealthViaProbe, noPagesError } from './http.js';
+import { checkHealthViaProbe, fetchWithTimeout, noPagesError } from './http.js';
 
 interface TappytoonHeaders {
     Authorization?: string;
@@ -83,7 +83,7 @@ export class TappytoonConnector implements SourceAdapter {
             return;
         }
         try {
-            const response = await fetch(this.url, {
+            const response = await fetchWithTimeout(this.url, {
                 headers: { 'user-agent': randomUserAgent(), accept: 'text/html' },
                 redirect: 'follow'
             });
@@ -101,16 +101,21 @@ export class TappytoonConnector implements SourceAdapter {
         }
     }
 
-    private async _getJson<T>(path: string): Promise<T> {
+    private async _getJson<T>(path: string, attempt = 0): Promise<T> {
         await this.initialize();
         try {
-            const response = await fetch(`${this.apiBase}${path}`, {
+            const response = await fetchWithTimeout(`${this.apiBase}${path}`, {
                 headers: {
                     'user-agent': randomUserAgent(),
                     accept: 'application/json',
                     ...(this.headers || {})
                 }
             });
+            if (response.status === 401 && attempt === 0) {
+                // the device bearer expires: bootstrap a fresh one and retry once
+                this.headers = undefined;
+                return await this._getJson<T>(path, 1);
+            }
             if (!response.ok) {
                 const message = (await response.json().catch(() => null)) as { message?: string } | null;
                 throw new SourceError(`API ${response.status}${message?.message ? `: ${message.message}` : ''} sur ${path}`, this.id);

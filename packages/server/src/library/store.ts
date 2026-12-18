@@ -13,7 +13,7 @@ import path from 'node:path';
 import type { SourceRegistry } from '@tanko/core';
 import type { DeadSeriesDto, LibraryEntryDto } from '@tanko/shared';
 import type { Database } from '../db.js';
-import { countLocalChapters } from '../downloader/paths.js';
+import { countLocalChapters, directoryKey } from '../downloader/paths.js';
 import type { DownloadQueue, QueueSettings } from '../downloader/queue.js';
 import { chapterAllowed } from '../languages.js';
 import { withTimeout } from '../util/timeout.js';
@@ -206,7 +206,9 @@ export class LibraryStore {
             return { ok: true };
         }
         try {
-            // check first so deletedPath only reports a folder actually removed
+            if (!fs.existsSync(directory)) {
+                return { ok: true };
+            }
             fs.rmSync(directory, { recursive: true, force: true });
             return { ok: true, deletedPath: directory };
         } catch {
@@ -218,11 +220,13 @@ export class LibraryStore {
     /** Whether another entry's files also live in this directory (resolved
      *  series directories already tolerate apostrophe and case variants). */
     private _directoryShared(directory: string, entryId: number): boolean {
-        const target = path.resolve(directory);
+        const key = (candidate: string): string =>
+            directoryKey(directories.relativeOrNull(this.ctx.queueSettings.dataDirectory, candidate) ?? path.resolve(candidate));
+        const target = key(directory);
         const rows = this.ctx.q.all<{ id: number }>('SELECT id FROM library WHERE id != ?', entryId);
         return rows.some(row => {
             const other = seriesDirectory(this.ctx, row.id);
-            return other != null && path.resolve(other) === target;
+            return other != null && key(other) === target;
         });
     }
 

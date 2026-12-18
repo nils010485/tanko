@@ -5,23 +5,19 @@
 # build: : compose construirait au lieu de tirer si l'image venait a manquer localement.
 services:
   tanko:
-    image: registry.begou.dev/root/tanko:latest
+    image: registry.begou.dev/root/tanko:v0.7.2
     container_name: tanko
     restart: unless-stopped
     ports:
       - "127.0.0.1:${TANKO_PORT:-8080}:8080"
     environment:
-      CHAPTER_FORMAT: cbz
-      DOWNLOAD_CONCURRENCY: "2"
-      DOWNLOAD_THROTTLE_MS: "250"
-      PREFERRED_LANGUAGES: en
       IMPORT_PATH: /biblio
       IMPORT_AUTO_CONFIRM: auto
       IMPORT_AUTO_DOWNLOAD: "0"
       TZ: Europe/Paris
       OIDC_ISSUER: https://sso.begou.dev/application/o/tanko/
       OIDC_CLIENT_ID: tanko
-      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?OIDC_CLIENT_SECRET is required}
       OIDC_PUBLIC_URL: ${OIDC_PUBLIC_URL:-https://mangas.angel:8080}
       OIDC_SCOPES: openid profile email
       OIDC_ALLOWED_GROUPS: tanko

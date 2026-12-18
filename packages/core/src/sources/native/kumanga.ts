@@ -32,13 +32,14 @@ export class KuMangaConnector implements SourceAdapter {
     private async _get(url: string, hops = 6): Promise<{ status: number; body: string; url: string }> {
         let current = url;
         for (let hop = 0; hop <= hops; hop++) {
+            const sameOrigin = new URL(current).origin === new URL(this.base).origin;
             const response = await fetch(current, {
                 redirect: 'manual',
                 headers: {
                     'user-agent': randomUserAgent(),
                     accept: 'text/html,application/xhtml+xml',
                     'accept-language': 'es,en;q=0.5',
-                    ...(this.jar.size > 0 ? { cookie: this._cookieHeader() } : {})
+                    ...(sameOrigin && this.jar.size > 0 ? { cookie: this._cookieHeader() } : {})
                 },
                 signal: AbortSignal.timeout(30_000)
             });

@@ -39,7 +39,7 @@ function loadOidcConfig(): OidcConfig | undefined {
         .split(',')
         .map(item => item.trim())
         .filter(Boolean);
-    const defaultScopes = allowedGroups.length > 0 ? 'openid profile email groups' : 'openid profile email';
+    const defaultScopes = 'openid profile email';
     const rawTtlHours = Number(process.env.OIDC_SESSION_TTL_HOURS || 168);
     const ttlHours = Number.isFinite(rawTtlHours) && rawTtlHours > 0 ? rawTtlHours : 168;
     return {

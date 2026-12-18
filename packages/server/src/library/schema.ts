@@ -125,22 +125,99 @@ export function migrateLibrarySchema(db: Database): void {
 }
 
 /** Rewrite stored Asura Scans ids without the volatile build code and merge
- *  the duplicate chapter rows created by past rotations (the kept row keeps
- *  its status and inherits the loser's file path when it has none). */
+ *  the duplicate rows created by past rotations: entries whose ids collide
+ *  once normalized collapse into one survivor, chapter rows merge (the kept
+ *  row keeps its status and inherits the loser's file path when it has none). */
 function normalizeAsuraIds(db: Database): void {
-    const entries = db.db.prepare("SELECT id, manga_id, url FROM library WHERE source_id = 'asurascans'").all() as Array<{
+    db.transaction(() => {
+        const entries = db.db
+            .prepare(
+                `SELECT l.id, l.manga_id, l.url,
+                    (SELECT COUNT(*) FROM library_chapters lc WHERE lc.entry_id = l.id) AS chapters,
+                    (SELECT COUNT(*) FROM library_chapters lc WHERE lc.entry_id = l.id AND lc.status = 'downloaded') AS downloaded
+                 FROM library l WHERE l.source_id = 'asurascans'`
+            )
+            .all() as Array<{ id: number; manga_id: string; url: string | null; chapters: number; downloaded: number }>;
+        const updateEntry = db.db.prepare('UPDATE library SET manga_id = ?, url = ? WHERE id = ?');
+        const byMangaId = new Map<string, typeof entries>();
+        for (const entry of entries) {
+            const key = normalizeAsuraId(entry.manga_id);
+            const group = byMangaId.get(key);
+            if (group) {
+                group.push(entry);
+            } else {
+                byMangaId.set(key, [entry]);
+            }
+        }
+        for (const group of byMangaId.values()) {
+            // survivor first: most downloaded chapters, then most chapters,
+            // then the oldest entry
+            group.sort((a, b) => b.downloaded - a.downloaded || b.chapters - a.chapters || a.id - b.id);
+            const survivor = group[0];
+            for (const loser of group.slice(1)) {
+                mergeAsuraEntry(db, loser.id, survivor.id);
+            }
+            const mangaId = normalizeAsuraId(survivor.manga_id);
+            const url = survivor.url ? normalizeAsuraId(survivor.url) : null;
+            if (mangaId !== survivor.manga_id || url !== survivor.url) {
+                updateEntry.run(mangaId, url, survivor.id);
+            }
+        }
+        normalizeAsuraChapters(db);
+    });
+}
+
+/** Fold a losing entry into its survivor: chapters, download jobs, journals
+ *  and linked provenances follow, then the duplicate entry row is dropped. */
+function mergeAsuraEntry(db: Database, loserId: number, survivorId: number): void {
+    const chapters = db.db.prepare('SELECT id, chapter_id, status, path, downloaded_at FROM library_chapters WHERE entry_id = ?').all(loserId) as Array<{
         id: number;
-        manga_id: string;
-        url: string | null;
+        chapter_id: string;
+        status: string;
+        path: string | null;
+        downloaded_at: string | null;
     }>;
-    const updateEntry = db.db.prepare('UPDATE library SET manga_id = ?, url = ? WHERE id = ?');
-    for (const entry of entries) {
-        const mangaId = normalizeAsuraId(entry.manga_id);
-        const url = entry.url ? normalizeAsuraId(entry.url) : null;
-        if (mangaId !== entry.manga_id || url !== entry.url) {
-            updateEntry.run(mangaId, url, entry.id);
+    const findChapter = db.db.prepare('SELECT id, status, path FROM library_chapters WHERE entry_id = ? AND chapter_id = ?');
+    const fillChapter = db.db.prepare(
+        'UPDATE library_chapters SET status = ?, path = COALESCE(path, ?), downloaded_at = COALESCE(downloaded_at, ?) WHERE id = ?'
+    );
+    const moveChapter = db.db.prepare('UPDATE library_chapters SET entry_id = ? WHERE id = ?');
+    const removeChapter = db.db.prepare('DELETE FROM library_chapters WHERE id = ?');
+    for (const chapter of chapters) {
+        const existing = findChapter.get(survivorId, chapter.chapter_id) as { id: number; status: string; path: string | null } | undefined;
+        if (!existing) {
+            moveChapter.run(survivorId, chapter.id);
+            continue;
+        }
+        if (chapter.status === 'downloaded' && existing.status !== 'downloaded') {
+            fillChapter.run('downloaded', chapter.path, chapter.downloaded_at, existing.id);
+        } else if (chapter.path && !existing.path) {
+            fillChapter.run(existing.status, chapter.path, chapter.downloaded_at, existing.id);
+        }
+        removeChapter.run(chapter.id);
+    }
+    if (downloadJobsTableExists(db)) {
+        const jobs = db.db.prepare('SELECT id, chapter_id FROM download_jobs WHERE entry_id = ?').all(loserId) as Array<{ id: number; chapter_id: string }>;
+        const moveJob = db.db.prepare('UPDATE download_jobs SET entry_id = ?, chapter_id = ? WHERE id = ?');
+        for (const job of jobs) {
+            moveJob.run(survivorId, normalizeAsuraId(job.chapter_id), job.id);
         }
     }
+    db.db.prepare('UPDATE chapter_history SET entry_id = ? WHERE entry_id = ?').run(survivorId, loserId);
+    db.db.prepare('UPDATE OR IGNORE library_alternatives SET entry_id = ? WHERE entry_id = ?').run(survivorId, loserId);
+    db.db.prepare('DELETE FROM library_alternatives WHERE entry_id = ?').run(loserId);
+    db.db.prepare('DELETE FROM entry_snapshots WHERE entry_id = ?').run(loserId);
+    db.db.prepare('DELETE FROM library WHERE id = ?').run(loserId);
+}
+
+function downloadJobsTableExists(db: Database): boolean {
+    return db.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'download_jobs'").get() !== undefined;
+}
+
+/** Rewrite the chapter ids of the surviving entries and merge the duplicate
+ *  rows created by past rotations (the kept row keeps its status and inherits
+ *  the loser's file path when it has none). */
+function normalizeAsuraChapters(db: Database): void {
     const rows = db.db
         .prepare(
             `SELECT lc.id, lc.entry_id, lc.chapter_id, lc.status, lc.path, lc.downloaded_at

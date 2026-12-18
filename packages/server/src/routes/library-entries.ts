@@ -1,8 +1,3 @@
-/**
- * Library routes - entries: CRUD, hide/pause toggles, aliases, bulk actions,
- * dead-entry detection/pruning and disk resync. Extracted from routes/library.ts,
- * which registers the whole library API.
- */
 import type { LibraryAlternativeDto, LibraryBulkAction, LibraryEntryDto, SourceAlternativesResponseDto } from '@tanko/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { fetchTitleAliases } from '../library/anilist.js';
@@ -344,10 +339,28 @@ export function registerLibraryEntriesRoutes(app: FastifyInstance, deps: Library
             return reply;
         }
         try {
+            const alternatives = await failover.listAlternatives({ id: entry.id, sourceId: entry.sourceId, title: entry.title });
+            const payload: SourceAlternativesResponseDto = {
+                current: { sourceId: entry.sourceId, sourceLabel: entry.sourceLabel, chapterCount: entry.chapterCount },
+                alternatives
+            };
+            return payload;
+        } catch (error) {
+            return reply.code(502).send({ error: (error as Error).message });
+        }
+    });
+
+    // Same picker with the AniList alias migration: the only variant allowed to write
+    app.post<{ Params: { entryId: string } }>('/api/library/:entryId/alternatives', async (request, reply) => {
+        if (!failover) {
+            return requireFailover(reply);
+        }
+        const entry = requireEntry(reply, store, Number(request.params.entryId));
+        if (!entry) {
+            return reply;
+        }
+        try {
             let alternatives = await failover.listAlternatives({ id: entry.id, sourceId: entry.sourceId, title: entry.title });
-            // Nothing under the known names: the series is probably hosted under
-            // another title - ask AniList once, merge what it knows, retry the
-            // crawl once (the failover re-reads the aliases from the store).
             let autoAliases: string[] | undefined;
             if (alternatives.length === 0 && Date.now() - (anilistTriedAt.get(entry.id) ?? 0) > ANILIST_RETRY_MS) {
                 try {

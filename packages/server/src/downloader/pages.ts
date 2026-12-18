@@ -6,6 +6,7 @@
 import type { SourceAdapter } from '@tanko/core';
 import { LegacySourceAdapter, NOT_IN_BROWSER_MODE, randomUserAgent } from '@tanko/core';
 import { unwrapSource } from '../cache/cached-adapter.js';
+import { readBodyCapped } from '../util/net-guard.js';
 import { withTimeout } from '../util/timeout.js';
 import { detectMime } from './paths.js';
 import type { DomainGate } from './rate-limiter.js';
@@ -21,6 +22,9 @@ export interface PageJobRef {
 
 const USER_AGENT = randomUserAgent();
 const PAGE_ATTEMPTS = 3;
+/** Upper bound for a single page body: a hostile or broken CDN must not be
+ *  able to balloon the process heap with one giant response. */
+export const MAX_PAGE_BYTES = 64 * 1024 * 1024;
 /** Max page-list refreshes per chapter: pages fetched through signed URLs
  *  (connector:// payloads with ?expires=…) can go stale mid-chapter. */
 export const PAGE_LIST_REFRESHES = 2;
@@ -116,17 +120,20 @@ export async function fetchPageWithRetries(url: string, source: SourceAdapter, g
     throw new Error(`Failed to download page "${describePageUrl(url)}": ${String((lastError as Error)?.message || lastError)}`);
 }
 
-async function fetchPage(url: string, source: SourceAdapter): Promise<{ mime: string; data: Uint8Array }> {
+export async function fetchPage(url: string, source: SourceAdapter, maxBytes = MAX_PAGE_BYTES): Promise<{ mime: string; data: Uint8Array }> {
     source = unwrapSource(source);
     let response: Response;
     if (url.startsWith('connector://')) {
         // routed to the owning connector by the global fetch wrapper
-        response = await withTimeout(fetch(url), PAGE_FETCH_TIMEOUT_MS, `connector page ${describePageUrl(url)}`);
+        response = await withTimeout(signal => fetch(url, { signal }), PAGE_FETCH_TIMEOUT_MS, `connector page ${describePageUrl(url)}`);
     } else if (source instanceof LegacySourceAdapter) {
         // apply legacy x-* header transformations + cookie jar via the legacy engine bridge
         const engine = (globalThis as unknown as { Engine: EngineGlobal }).Engine;
-        const request = new Request(url, source.connector.requestOptions);
-        response = await withTimeout(engine.Request.fetch(request), PAGE_FETCH_TIMEOUT_MS, `legacy page ${describePageUrl(url)}`);
+        response = await withTimeout(
+            signal => engine.Request.fetch(new Request(url, { ...source.connector.requestOptions, signal })),
+            PAGE_FETCH_TIMEOUT_MS,
+            `legacy page ${describePageUrl(url)}`
+        );
     } else {
         if (source.fetchPageImage) {
             try {
@@ -151,20 +158,25 @@ async function fetchPage(url: string, source: SourceAdapter): Promise<{ mime: st
         } else {
             referer = source.url || url;
         }
-        response = await fetch(url, {
-            headers: {
-                'User-Agent': USER_AGENT,
-                Accept: 'image/webp,image/apng,image/*,*/*;q=0.8',
-                Referer: referer
-            },
-            redirect: 'follow',
-            signal: AbortSignal.timeout(120000)
-        });
+        response = await withTimeout(
+            signal =>
+                fetch(url, {
+                    headers: {
+                        'User-Agent': USER_AGENT,
+                        Accept: 'image/webp,image/apng,image/*,*/*;q=0.8',
+                        Referer: referer
+                    },
+                    redirect: 'follow',
+                    signal: AbortSignal.any([signal, AbortSignal.timeout(PAGE_FETCH_TIMEOUT_MS)])
+                }),
+            PAGE_FETCH_TIMEOUT_MS,
+            `page ${describePageUrl(url)}`
+        );
     }
     if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
     }
-    const data = new Uint8Array(await response.arrayBuffer());
+    const data = new Uint8Array(await readBodyCapped(response, maxBytes));
     const mime = detectMime(data, response.headers.get('content-type') || 'image/');
     return { mime, data };
 }

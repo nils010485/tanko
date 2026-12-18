@@ -11,7 +11,15 @@ import type { OidcAuthService } from '../auth/oidc.js';
 
 export const apiToken = crypto.randomUUID();
 
-export function registerTokenGuard(app: FastifyInstance, auth?: OidcAuthService): void {
+export function registerTokenGuard(app: FastifyInstance, auth?: OidcAuthService, options?: { publicUrl?: string }): void {
+    const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+    if (options?.publicUrl) {
+        try {
+            allowedHosts.add(new URL(options.publicUrl).hostname.toLowerCase());
+        } catch {
+            // malformed public URL: local hosts only
+        }
+    }
     app.get('/api/bootstrap', async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
         if (!auth) {
@@ -29,6 +37,15 @@ export function registerTokenGuard(app: FastifyInstance, auth?: OidcAuthService)
     });
 
     app.addHook('preHandler', async (request, reply) => {
+        let hostname: string | undefined;
+        try {
+            hostname = new URL(`http://${request.headers.host ?? ''}`).hostname.toLowerCase();
+        } catch {
+            hostname = undefined;
+        }
+        if (!hostname || !allowedHosts.has(hostname)) {
+            return reply.code(403).send({ error: 'Invalid Host header' });
+        }
         if (auth) {
             const path = request.url.split('?', 1)[0];
             const isApi = path === '/api' || path.startsWith('/api/');

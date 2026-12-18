@@ -9,7 +9,7 @@ import { useI18n } from '../i18n/index.js';
 import { chapterStatusHint, chapterStatusKey } from '../lib/chapters.js';
 import { Badge, type BadgeTone } from './ui.js';
 
-export interface ChapterListItem {
+interface ChapterListItem {
     key: string;
     title: string;
     /** Small trailing annotation (e.g. chapter language badge). */
@@ -18,7 +18,7 @@ export interface ChapterListItem {
 }
 
 /** Optional row selection (checkbox + shift-click range) driven by the parent. */
-export interface ChapterListSelection {
+interface ChapterListSelection {
     selected: ReadonlySet<string>;
     onChange: (next: Set<string>) => void;
 }

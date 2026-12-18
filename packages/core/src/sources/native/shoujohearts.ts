@@ -10,7 +10,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { SourceError } from '../types.js';
-import { absoluteUrl, checkHealthViaSearch, fetchNativeText, noPagesError, pinToOrigin } from './http.js';
+import { absoluteUrl, checkHealthViaSearch, fetchNativeText, fetchWithTimeout, noPagesError, pinToOrigin } from './http.js';
 
 interface ShoujoHeartsOptions {
     id: string;
@@ -75,7 +75,7 @@ export class ShoujoHeartsConnector implements SourceAdapter {
         const slug = new URL(seriesUrl).pathname.match(/\/reader\/manga\/([^/]+)/)?.[1];
         const chapters: ChapterInfo[] = [];
         try {
-            const response = await fetch(`${seriesUrl}ajax/chapters/`, {
+            const response = await fetchWithTimeout(`${seriesUrl}ajax/chapters/`, {
                 method: 'POST',
                 headers: { 'user-agent': randomUserAgent(), 'x-requested-with': 'XMLHttpRequest' }
             });

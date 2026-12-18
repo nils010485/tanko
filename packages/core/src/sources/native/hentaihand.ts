@@ -5,11 +5,12 @@
  * Comic resolution requires the slug (linkcode/id 404s).
  */
 
-import { browserEnabled, isAntiBotShell, isChallengeShell } from '../../shims/browser.js';
-import { BROWSER_SESSION_MS, browserFetch, browserFetchBinary } from '../../shims/browser-session.js';
-import { randomUserAgent, retryAfterMs } from '../../shims/request.js';
+import { isAntiBotShell, isChallengeShell } from '../../shims/browser.js';
+import { browserFetch, browserFetchBinary } from '../../shims/browser-session.js';
+import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { errorMessage, NOT_IN_BROWSER_MODE, SourceError } from '../types.js';
+import { BrowserEscalationTransport, checkHealthWithEscalation } from './browser-escalation.js';
 import { noPagesError } from './http.js';
 
 interface HentaiHandComic {
@@ -45,62 +46,17 @@ export class HentaiHandConnector implements SourceAdapter {
     private readonly base = 'https://hentaihand.com';
     private readonly cdn = 'https://cdn.hentaihand.com';
     readonly url = this.base;
-    private _browserUntil = 0;
+    private readonly _transport = new BrowserEscalationTransport({ id: this.id, base: this.base });
 
     private async _getJson<T>(url: string): Promise<T> {
-        const body = await this._requestText(url);
+        const body = await this._transport.requestText(url, {
+            headers: { 'user-agent': randomUserAgent(), accept: 'application/json' }
+        });
         const json = tryParseJson(body);
         if (json === null || typeof json !== 'object') {
             throw new SourceError(`Réponse JSON invalide sur ${new URL(url).pathname}`, this.id);
         }
         return json as T;
-    }
-
-    private async _requestText(url: string, attempt = 0): Promise<string> {
-        if (Date.now() < this._browserUntil) {
-            return this._browserRequest(url);
-        }
-        let response: Response;
-        try {
-            response = await fetch(url, {
-                headers: { 'user-agent': randomUserAgent(), accept: 'application/json' },
-                redirect: 'follow',
-                signal: AbortSignal.timeout(60000)
-            });
-        } catch (error) {
-            if (attempt < 2) {
-                await new Promise(resolve => setTimeout(resolve, 2500 * (attempt + 1)));
-                return this._requestText(url, attempt + 1);
-            }
-            throw new SourceError(`GET ${url} failed after retries`, this.id, error);
-        }
-        const body = await response.text().catch(() => '');
-        if (isChallengeBody(response.status, body)) {
-            if (!browserEnabled()) {
-                throw new SourceError(`anti-bot: ${this.base} requires a browser (Cloudflare); no Chromium available`, this.id);
-            }
-            return this._browserRequest(url);
-        }
-        if ((response.status === 403 || response.status === 429 || response.status >= 500) && attempt < 2) {
-            await new Promise(resolve => setTimeout(resolve, retryAfterMs(response) ?? 2500 * (attempt + 1)));
-            return this._requestText(url, attempt + 1);
-        }
-        if (!response.ok) {
-            throw new SourceError(`GET ${url} returned ${response.status}`, this.id);
-        }
-        return body;
-    }
-
-    private async _browserRequest(url: string): Promise<string> {
-        const response = await browserFetch(this.base, url).catch((error: unknown) => {
-            const message = errorMessage(error);
-            throw new SourceError(message.startsWith('anti-bot') ? message : `GET ${url} failed in browser session: ${message}`, this.id, error);
-        });
-        if (!response.ok) {
-            throw new SourceError(`GET ${url} returned ${response.status} (via browser)`, this.id);
-        }
-        this._browserUntil = Date.now() + BROWSER_SESSION_MS;
-        return response.body;
     }
 
     async searchMangas(query: string): Promise<MangaInfo[]> {
@@ -146,7 +102,7 @@ export class HentaiHandConnector implements SourceAdapter {
 
     async fetchPageImage(url: string): Promise<{ mime: string; data: Uint8Array }> {
         const origin = new URL(url).origin;
-        if (Date.now() >= this._browserUntil || (origin !== this.base && origin !== this.cdn)) {
+        if (!this._transport.browserMode || (origin !== this.base && origin !== this.cdn)) {
             throw new Error(NOT_IN_BROWSER_MODE);
         }
         const response = await browserFetchBinary(origin, url);
@@ -157,24 +113,11 @@ export class HentaiHandConnector implements SourceAdapter {
     }
 
     async checkHealth(): Promise<HealthResult> {
-        const startedAt = Date.now();
-        const { result: raw, antibot } = await this._probeRaw(startedAt);
-        if (raw.ok) {
-            this._browserUntil = 0;
-            return { ...raw, via: 'http' };
-        }
-        if (!antibot) {
-            return raw;
-        }
-        if (!browserEnabled()) {
-            return { ...raw, error: 'anti-bot: Cloudflare challenge; no browser backend (needs Chromium + Xvfb - the Docker image has both)' };
-        }
-        try {
-            const first = await this._probeBrowser(startedAt);
-            return first.ok ? first : await this._probeBrowser(startedAt);
-        } catch (error) {
-            return { ok: false, latencyMs: Date.now() - startedAt, error: errorMessage(error) };
-        }
+        return checkHealthWithEscalation(
+            this._transport,
+            startedAt => this._probeRaw(startedAt),
+            startedAt => this._probeBrowser(startedAt)
+        );
     }
 
     private async _probeRaw(startedAt: number): Promise<{ result: HealthResult; antibot: boolean }> {
@@ -216,7 +159,7 @@ export class HentaiHandConnector implements SourceAdapter {
         const challenged = isChallengeShell(response.body);
         const ok = response.ok && !challenged && !!catalogue?.total;
         if (ok) {
-            this._browserUntil = Date.now() + BROWSER_SESSION_MS;
+            this._transport.markBrowserVerified();
         }
         let error: string | undefined;
         if (!ok) {

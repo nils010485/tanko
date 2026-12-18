@@ -43,9 +43,17 @@ export const VENDOR_PATH = path.resolve(import.meta.dirname, '../vendor');
  */
 export const CONNECTOR_OVERRIDES = ['MangaFox.mjs', 'ComicMeteor.mjs', 'ComicPolaris.mjs', 'LELScan.mjs', 'ToomicsKO.mjs'];
 
-const connectorRegistry = new Map<string, LegacyConnector>();
-/** Connector id -> source file: a worker re-imports the very file the host loaded. */
-const connectorFilePaths = new Map<string, string>();
+interface ConnectorCache {
+    connectors: Map<string, LegacyConnector>;
+    /** Connector id -> source file: a worker re-imports the very file the host loaded. */
+    filePaths: Map<string, string>;
+    /** Failure count of the first load, reported by repeat calls. */
+    failures?: number;
+}
+
+/** Connector registry + load outcome, keyed by the engine's data directory. */
+const connectorCaches = new Map<string, ConnectorCache>();
+let activeDataDirectory: string | undefined;
 let connectorPool: ConnectorPool | undefined;
 let fetchWrapped = false;
 /**
@@ -57,8 +65,15 @@ let activeRequest: HeadlessRequest | undefined;
 /** Active vendor directory: synced copy in the data directory if present, else the built-in one. */
 let activeVendorPath = VENDOR_PATH;
 
-/** Failure count of the first load, reported by repeat calls. */
-let lastFailures: number | undefined;
+function activeConnectorCache(): ConnectorCache {
+    const key = activeDataDirectory ?? '';
+    let cache = connectorCaches.get(key);
+    if (!cache) {
+        cache = { connectors: new Map(), filePaths: new Map() };
+        connectorCaches.set(key, cache);
+    }
+    return cache;
+}
 /** Best-effort URL extraction from any fetch() input shape. */
 function requestUrl(input: unknown): string {
     if (typeof input === 'string') {
@@ -84,7 +99,7 @@ export function getVendorDirectory(): string {
 }
 
 export function getConnectorFilePath(id: string): string | undefined {
-    return connectorFilePaths.get(id);
+    return connectorCaches.get(activeDataDirectory ?? '')?.filePaths.get(id);
 }
 
 /** Off-main-thread connector pool of the active engine (undefined before createEngine). */
@@ -101,6 +116,7 @@ export async function createEngine(options: { dataDirectory: string }): Promise<
     installGlobals();
 
     const dataDirectory = path.resolve(options.dataDirectory);
+    activeDataDirectory = dataDirectory;
     loadOverrides(path.join(dataDirectory, 'sources-overrides.json'));
     // Prefer a synced copy of the connectors (written by the updater) over the
     // built-in vendored one; falls back when no sync has happened yet.
@@ -151,7 +167,7 @@ export async function createEngine(options: { dataDirectory: string }): Promise<
                     );
                     return new Response(new Blob([result.data], { type: result.mimeType }), { status: 200 });
                 }
-                const connector = connectorRegistry.get(uri.hostname);
+                const connector = activeConnectorCache().connectors.get(uri.hostname);
                 if (!connector) {
                     throw new Error(`No connector registered for protocol host "${uri.hostname}"`);
                 }
@@ -189,7 +205,8 @@ export async function createEngine(options: { dataDirectory: string }): Promise<
         Request: request,
         Blacklist: { patterns: [] },
         ComicInfoGenerator: {
-            createComicInfoXML: () => '' // ComicInfo.xml is generated inside HeadlessStorage
+            // the server downloader writes ComicInfo.xml itself (createComicInfoXML); legacy callers never run here
+            createComicInfoXML: () => ''
         }
     };
     globalThis.Engine = engine;
@@ -245,8 +262,9 @@ function manifestMatches(manifest: Record<string, string>, directory: string, fi
  * Failed imports are counted and skipped.
  */
 export async function loadConnectors(): Promise<LoadResult> {
-    if (lastFailures !== undefined) {
-        return { connectors: [...connectorRegistry.values()].sort(byLabel), failures: lastFailures };
+    const cache = activeConnectorCache();
+    if (cache.failures !== undefined) {
+        return { connectors: [...cache.connectors.values()].sort(byLabel), failures: cache.failures };
     }
 
     const directory = path.join(getVendorDirectory(), 'connectors');
@@ -264,9 +282,9 @@ export async function loadConnectors(): Promise<LoadResult> {
             }
             const module = await import(pathToFileURL(path.join(directory, file)).href);
             const connector = new module.default() as LegacyConnector;
-            if (!connectorRegistry.has(connector.id)) {
-                connectorRegistry.set(connector.id, connector);
-                connectorFilePaths.set(String(connector.id), path.join(directory, file));
+            if (!cache.connectors.has(connector.id)) {
+                cache.connectors.set(connector.id, connector);
+                cache.filePaths.set(String(connector.id), path.join(directory, file));
                 connectors.push(connector);
             }
         } catch (error) {
@@ -275,7 +293,7 @@ export async function loadConnectors(): Promise<LoadResult> {
         }
     }
     connectors.sort(byLabel);
-    lastFailures = failures;
+    cache.failures = failures;
     return { connectors, failures };
 }
 

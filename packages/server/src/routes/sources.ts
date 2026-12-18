@@ -2,9 +2,10 @@ import { HostGate, LegacySourceAdapter, type MangaInfo, NOT_IN_BROWSER_MODE, typ
 import type { ChapterDto, MangaDto, SourceDto, SourceSearchResponseDto } from '@tanko/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { unwrapSource } from '../cache/cached-adapter.js';
-import { adultAllowed, chapterAllowed, mangaLanguagesAllowed } from '../languages.js';
+import { adultAllowed, chapterAllowed } from '../languages.js';
+import { selectSourceSearchResults } from '../sources/global-search.js';
 import { ByteBudgetCache } from '../util/image-cache.js';
-import { assertPublicHttpUrl, BlockedUrlError, fetchGuarded, readImageResponse } from '../util/net-guard.js';
+import { assertPublicHttpUrl, BlockedUrlError, fetchGuarded, IMAGE_SECURITY_HEADERS, readImageResponse } from '../util/net-guard.js';
 import { withTimeout } from '../util/timeout.js';
 
 function handleSourceError(reply: FastifyReply, error: unknown) {
@@ -72,7 +73,7 @@ interface MangaDexResponse {
     }>;
 }
 
-async function enrichMangaDexCovers(mangas: MangaInfo[]): Promise<MangaInfo[]> {
+async function enrichMangaDexCovers(mangas: MangaDto[]): Promise<MangaDto[]> {
     try {
         const ids = mangas.map(m => m.id).filter((id): id is string => typeof id === 'string');
         if (ids.length === 0) return mangas;
@@ -96,8 +97,6 @@ async function enrichMangaDexCovers(mangas: MangaInfo[]): Promise<MangaInfo[]> {
     }
 }
 
-/** Global Engine injected by the boot shims (legacy fetch honouring connector requestOptions). */
-type EngineGlobal = typeof globalThis & { Engine: { Request: { fetch: (request: Request) => Promise<Response> } } };
 /** Hard cap on proxied page images (memory safety). */
 const MAX_PAGE_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_PAGE_IMAGE_CACHE_BYTES = 200 * 1024 * 1024;
@@ -105,35 +104,96 @@ const MAX_PAGE_IMAGE_CACHE_BYTES = 200 * 1024 * 1024;
 const PAGE_IMAGE_HOST_CONCURRENCY = 4;
 /** Budget for the source's own image transport: its internal retry ladder can be long (comick ~254s) but must not hold a gate slot forever. */
 const PAGE_IMAGE_FETCH_TIMEOUT_MS = 360_000;
+const PAGE_IMAGE_TIMEOUT_MS = 60_000;
 
 interface PageImageEntry {
     contentType: string;
     body: Buffer;
 }
 
+function connectorPayloadTargets(url: string): string[] {
+    let parsed: URL;
+    try {
+        parsed = new URL(url);
+    } catch {
+        throw new BlockedUrlError('Invalid connector URL');
+    }
+    const payload = parsed.searchParams.get('payload');
+    if (!payload) {
+        throw new BlockedUrlError('Missing connector payload');
+    }
+    let decoded: unknown;
+    try {
+        decoded = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
+    } catch {
+        throw new BlockedUrlError('Invalid connector payload');
+    }
+    const targets = collectTargets(decoded);
+    if (targets.length === 0) {
+        throw new BlockedUrlError('No target in connector payload');
+    }
+    return targets;
+}
+
+function collectTargets(value: unknown): string[] {
+    if (typeof value === 'string') {
+        return /^https?:\/\//i.test(value) ? [value] : [];
+    }
+    if (Array.isArray(value)) {
+        return value.flatMap(collectTargets);
+    }
+    if (value && typeof value === 'object') {
+        const record = value as Record<string, unknown>;
+        const targets = Object.values(record).flatMap(collectTargets);
+        if (typeof record.networkNode === 'string' && typeof record.hash === 'string' && typeof record.file === 'string') {
+            const node = record.networkNode.endsWith('/') ? record.networkNode : `${record.networkNode}/`;
+            targets.push(`${node}${record.hash}/${record.file}`);
+        }
+        return targets;
+    }
+    return [];
+}
+
+function legacyImageHeaders(options: RequestInit | undefined): Headers {
+    const headers = new Headers(options?.headers);
+    const pseudo = ['x-user-agent', 'x-cookie', 'x-referer', 'x-origin', 'x-sec-fetch-dest', 'x-sec-fetch-mode', 'x-sec-fetch-site'] as const;
+    const read = (name: (typeof pseudo)[number]) => headers.get(name);
+    const mapped = {
+        'User-Agent': read('x-user-agent'),
+        Cookie: read('x-cookie'),
+        Referer: read('x-referer'),
+        Origin: read('x-origin'),
+        'Sec-Fetch-Dest': read('x-sec-fetch-dest'),
+        'Sec-Fetch-Mode': read('x-sec-fetch-mode'),
+        'Sec-Fetch-Site': read('x-sec-fetch-site')
+    };
+    for (const name of pseudo) {
+        headers.delete(name);
+    }
+    for (const [name, value] of Object.entries(mapped)) {
+        if (value) {
+            headers.set(name, value);
+        }
+    }
+    return headers;
+}
+
 /** Fetch a page image: connector:// indirection, legacy engine fetch, the
  *  source's own browser-session transport, or plain fetch with browser-ish headers. */
 async function fetchPageImage(url: string, source: SourceAdapter | undefined): Promise<Response> {
     if (url.startsWith('connector://')) {
-        return fetch(url);
+        for (const target of connectorPayloadTargets(url)) {
+            await assertPublicHttpUrl(target);
+        }
+        return fetch(url, { signal: AbortSignal.timeout(PAGE_IMAGE_TIMEOUT_MS) });
     }
-    // SSRF guard: entry URL must resolve publicly; the plain-fetch branch
-    // re-checks every redirect hop (the legacy engine's internal redirects are not)
     await assertPublicHttpUrl(url);
     const adapter = source ? unwrapSource(source) : undefined;
     if (adapter instanceof LegacySourceAdapter) {
-        const legacyRequest = new Request(url, adapter.connector.requestOptions);
-        const response = await (globalThis as EngineGlobal).Engine.Request.fetch(legacyRequest);
-        // the legacy engine follows redirects internally and cannot be
-        // hop-checked: the final URL is the last guard available - refuse to
-        // serve bodies that ended up on a private address
-        try {
-            await assertPublicHttpUrl(response.url || url);
-        } catch (error) {
-            await response.body?.cancel().catch(() => undefined);
-            throw error;
-        }
-        return response;
+        return fetchGuarded(url, {
+            headers: legacyImageHeaders(adapter.connector.requestOptions),
+            signal: AbortSignal.timeout(PAGE_IMAGE_TIMEOUT_MS)
+        });
     }
     // native connectors may run inside a solved browser session: their image
     // host blocks plain HTTP too (undici TLS fingerprint) - use their transport
@@ -153,7 +213,7 @@ async function fetchPageImage(url: string, source: SourceAdapter | undefined): P
             Accept: 'image/webp,image/apng,image/*,*/*;q=0.8',
             Referer: adapter?.url ? `${adapter.url}/` : url
         },
-        signal: AbortSignal.timeout(60000)
+        signal: AbortSignal.timeout(PAGE_IMAGE_TIMEOUT_MS)
     });
 }
 
@@ -204,34 +264,11 @@ export function registerSourceRoutes(
         return withSource(reply, sourceRegistry, sourceId, async source => {
             const preferred = getPreferredLanguages();
             const mangas = await timedSourceSearch(source, sourceId, query, preferred);
-            // drop titles known (native MangaDex metadata) to lack chapters in
-            // the preferred languages - they would list 0 chapters later
-            const allowed = mangas.filter(manga => mangaLanguagesAllowed(manga.languages, preferred));
-            // native MangaDex emits one entry per title/alt-title (import matching
-            // relies on it): display keeps a single card per manga
-            const unique = new Map<string, MangaInfo>();
-            for (const manga of allowed) {
-                if (!unique.has(String(manga.id))) {
-                    unique.set(String(manga.id), manga);
-                }
-            }
-            const all = [...unique.values()];
-            let sliced = all.slice(0, SEARCH_RESULTS_CAP);
-            if (sourceId === 'mangadex') {
-                sliced = await enrichMangaDexCovers(sliced);
-            }
+            const prepared = selectSourceSearchResults(mangas, preferred, sourceId, SEARCH_RESULTS_CAP);
             return {
-                total: all.length,
-                hiddenByLanguage: mangas.length - allowed.length,
-                mangas: sliced.map(
-                    (manga): MangaDto => ({
-                        sourceId,
-                        id: manga.id,
-                        title: manga.title,
-                        url: manga.url,
-                        thumbnail: manga.thumbnail
-                    })
-                )
+                total: prepared.total,
+                hiddenByLanguage: prepared.hiddenByLanguage,
+                mangas: sourceId === 'mangadex' ? await enrichMangaDexCovers(prepared.mangas) : prepared.mangas
             } satisfies SourceSearchResponseDto;
         });
     });
@@ -321,7 +358,12 @@ export function registerSourceRoutes(
         const cacheKey = `${sourceId}:${url}`;
         const cached = pageImageCache.get(cacheKey);
         if (cached) {
-            return reply.header('Content-Type', cached.contentType).header('Cache-Control', 'public, max-age=3600').header('X-Cache', 'hit').send(cached.body);
+            return reply
+                .headers(IMAGE_SECURITY_HEADERS)
+                .header('Content-Type', cached.contentType)
+                .header('Cache-Control', 'public, max-age=3600')
+                .header('X-Cache', 'hit')
+                .send(cached.body);
         }
         try {
             const entry = await pageImageGate.run(url, async () => {
@@ -337,6 +379,7 @@ export function registerSourceRoutes(
                 return { contentType: result.contentType, body: result.body };
             });
             pageImageCache.set(cacheKey, entry);
+            reply.headers(IMAGE_SECURITY_HEADERS);
             reply.header('Content-Type', entry.contentType);
             reply.header('Cache-Control', 'public, max-age=3600');
             return reply.send(entry.body);

@@ -1,8 +1,3 @@
-/**
- * Library routes - migrations: manual and bulk source re-matches, migration
- * suggestions (confirm/dismiss), manual migration and rollback. Extracted
- * from routes/library.ts, which registers the whole library API.
- */
 import type { SourceAlternativeDto } from '@tanko/shared';
 import type { FastifyInstance } from 'fastify';
 import { INCOMPLETE_SOURCE_CHAPTERS } from '../library/failover.js';

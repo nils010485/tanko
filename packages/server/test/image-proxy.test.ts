@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { registerImageRoutes } from '../src/routes/images.js';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(document.cookie)"></svg>';
 
 vi.mock('node:dns/promises', () => ({ default: { lookup: async () => [{ address: '93.184.216.34', family: 4 }] } }));
 
@@ -83,6 +84,38 @@ describe('image proxy', () => {
         const response = await image(app, 'https://cdn.example/cover');
         expect(response.statusCode).toBe(200);
         expect(response.rawPayload.equals(PNG)).toBe(true);
+        await app.close();
+    });
+
+    it('rejects a remote SVG and does not cache it', async () => {
+        const fetchMock = vi
+            .fn()
+            .mockResolvedValueOnce(new Response(SVG, { headers: { 'content-type': 'image/svg+xml' } }))
+            .mockResolvedValueOnce(new Response(SVG, { headers: { 'content-type': 'image/svg+xml' } }))
+            .mockResolvedValue(new Response(PNG, { headers: { 'content-type': 'image/png' } }));
+        vi.stubGlobal('fetch', fetchMock);
+        const app = boot();
+
+        const refused = await image(app, 'https://cdn.example/cover.svg');
+        expect(refused.statusCode).toBe(502);
+        expect(refused.headers['content-type']).not.toContain('svg');
+
+        const served = await image(app, 'https://cdn.example/cover.svg');
+        expect(served.statusCode).toBe(200);
+        expect(served.headers['content-type']).toBe('image/png');
+        expect(served.rawPayload.equals(PNG)).toBe(true);
+        await app.close();
+    });
+
+    it('sets nosniff and CSP on fresh and cached image responses', async () => {
+        const fetchMock = vi.fn(async () => new Response(PNG, { headers: { 'content-type': 'image/png' } }));
+        vi.stubGlobal('fetch', fetchMock);
+        const app = boot();
+        for (const response of [await image(app, 'https://cdn.example/cover.png'), await image(app, 'https://cdn.example/cover.png')]) {
+            expect(response.statusCode).toBe(200);
+            expect(response.headers['x-content-type-options']).toBe('nosniff');
+            expect(response.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+        }
         await app.close();
     });
 

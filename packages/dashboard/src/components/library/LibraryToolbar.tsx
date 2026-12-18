@@ -152,7 +152,6 @@ export function LibraryToolbar({
                 </div>
             </div>
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-line pt-2.5">
-                {/* mobile: chips collapse behind a toggle - active ones stay visible */}
                 <button
                     type="button"
                     onClick={() => setFiltersOpen(current => !current)}

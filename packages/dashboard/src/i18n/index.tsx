@@ -5,6 +5,7 @@
  */
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
+import { safeStorage } from '../lib/storage.js';
 import { en } from './en.js';
 import { fr } from './fr.js';
 
@@ -13,7 +14,7 @@ type Dictionary = typeof en;
 /** Local seed so French users do not get an English flash on every load. */
 const STORAGE_KEY = 'tanko-language';
 
-export type UiLanguage = 'en' | 'fr';
+type UiLanguage = 'en' | 'fr';
 
 export const LANGUAGES: Array<{ value: UiLanguage; label: string }> = [
     { value: 'en', label: 'English' },
@@ -44,7 +45,7 @@ export function useI18n(): I18nApi {
 }
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-    const [language, setLanguageState] = useState<UiLanguage>(() => (localStorage.getItem(STORAGE_KEY) === 'fr' ? 'fr' : 'en'));
+    const [language, setLanguageState] = useState<UiLanguage>(() => (safeStorage.get(STORAGE_KEY) === 'fr' ? 'fr' : 'en'));
     const userChose = useRef(false);
 
     // hydrate once at boot from the persisted server setting (a user choice always wins)
@@ -61,7 +62,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     const setLanguage = (next: UiLanguage) => {
         userChose.current = true;
         setLanguageState(next);
-        localStorage.setItem(STORAGE_KEY, next);
+        safeStorage.set(STORAGE_KEY, next);
         api.updateSettings({ uiLanguage: next }).catch(() => undefined);
     };
 

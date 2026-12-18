@@ -253,6 +253,36 @@ describe('scheduler auto-unfollow of stale series', () => {
         enabled.updateSettings({ autoUnfollow: false });
     });
 });
+describe('scheduler settings validation', () => {
+    it('rejects an invalid cron expression before persisting anything', () => {
+        const scheduler = buildScheduler();
+        const before = scheduler.getSettings().cron;
+        expect(() => scheduler.updateSettings({ cron: 'not a cron' })).toThrow(/cron/i);
+        expect(scheduler.getSettings().cron).toBe(before);
+        expect(buildScheduler().getSettings().cron).toBe(before);
+    });
+
+    it('accepts and persists a valid cron expression', () => {
+        const scheduler = buildScheduler();
+        expect(scheduler.updateSettings({ cron: '0 3 * * *' }).cron).toBe('0 3 * * *');
+        expect(buildScheduler().getSettings().cron).toBe('0 3 * * *');
+        scheduler.updateSettings({ cron: '0 */6 * * *' });
+        expect(buildScheduler().getSettings().cron).toBe('0 */6 * * *');
+    });
+
+    it('coerces strict boolean strings and rejects other non-booleans', () => {
+        const scheduler = buildScheduler();
+        expect(scheduler.updateSettings({ enabled: 'false' as never }).enabled).toBe(false);
+        expect(scheduler.updateSettings({ enabled: 'true' as never }).enabled).toBe(true);
+        expect(scheduler.updateSettings({ autoUnfollow: 'true' as never }).autoUnfollow).toBe(true);
+        expect(scheduler.updateSettings({ autoUnfollow: 'false' as never }).autoUnfollow).toBe(false);
+        expect(() => scheduler.updateSettings({ enabled: 'yes' as never })).toThrow(/enabled/);
+        expect(() => scheduler.updateSettings({ autoUnfollow: 1 as never })).toThrow(/autoUnfollow/);
+        expect(scheduler.getSettings().enabled).toBe(true);
+        expect(scheduler.getSettings().autoUnfollow).toBe(false);
+    });
+});
+
 describe('scheduler check-failure wave', () => {
     it('opens the outage on a wave of thrown errors, suspending migration', async () => {
         const maybeMigrate = vi.fn().mockResolvedValue('none');

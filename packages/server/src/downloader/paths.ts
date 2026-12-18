@@ -238,9 +238,9 @@ export function detectMime(data: Uint8Array, fallback: string): string {
  *  counts (callers that don't know the page count). */
 export function outputExists(paths: ChapterPaths, format: 'img' | 'cbz', expectedPages?: number): boolean {
     if (paths.existing) {
-        // an interrupted 'img' chapter found under an alternate name is still
+        // an interrupted chapter found under an alternate name is still
         // incomplete: only a full page count (or a CBZ) proves completion
-        if (format !== 'img' || expectedPages === undefined || /\.cbz$/i.test(paths.existing)) {
+        if (expectedPages === undefined || /\.cbz$/i.test(paths.existing)) {
             return true;
         }
         return countChapterFiles(paths.existing) >= expectedPages;
@@ -253,7 +253,7 @@ export function outputExists(paths: ChapterPaths, format: 'img' | 'cbz', expecte
 
 function countChapterFiles(directory: string): number {
     try {
-        return fs.readdirSync(directory).filter(entry => !entry.startsWith('.')).length;
+        return fs.readdirSync(directory, { withFileTypes: true }).filter(entry => !entry.name.startsWith('.') && entry.isFile()).length;
     } catch {
         return 0;
     }

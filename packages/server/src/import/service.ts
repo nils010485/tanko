@@ -164,6 +164,9 @@ export class ImportService {
 
     /** Stop background work after the current series; confirmed choices are kept. */
     cancel(jobId: number): void {
+        if (!this.running.has(jobId)) {
+            return;
+        }
         this.cancelRequested.add(jobId);
     }
 
@@ -311,10 +314,15 @@ export class ImportService {
             }
             const mode = options.autoConfirm ?? 'none';
             if (mode !== 'none') {
-                const confirmed = this.confirm(jobId, mode);
+                this.confirm(jobId, mode);
+            }
+            const toSync = this.sql
+                .prepare(`SELECT COUNT(*) AS n FROM import_series WHERE job_id = ? AND confirmed = 1 AND status != 'synced'`)
+                .get(jobId) as unknown as { n: number };
+            if (toSync.n > 0) {
                 this._setStatus(jobId, 'syncing');
                 this.updateProgress(jobId, 'sync');
-                this.log(`synchronisation : ${confirmed} série(s) confirmée(s)`, 'import.syncing', { total: confirmed });
+                this.log(`synchronisation : ${toSync.n} série(s) confirmée(s)`, 'import.syncing', { total: toSync.n });
                 await syncAll(this.syncer, jobId);
             } else {
                 this._setStatus(jobId, 'ready');

@@ -1,12 +1,7 @@
-/**
- * Image proxy: serves remote covers/thumbnails through the server so the
- * dashboard can display them despite hotlink protection (Referer checks)
- * and mixed-content/CORS constraints. Small in-memory LRU cache included.
- */
 import type { SourceRegistry } from '@tanko/core';
 import type { FastifyInstance } from 'fastify';
 import { ByteBudgetCache } from '../util/image-cache.js';
-import { assertPublicHttpUrl, fetchGuarded, readImageResponse } from '../util/net-guard.js';
+import { assertPublicHttpUrl, fetchGuarded, IMAGE_SECURITY_HEADERS, readImageResponse } from '../util/net-guard.js';
 
 const FETCH_TIMEOUT_MS = 10_000;
 /** Total RAM the image cache may use. */
@@ -93,7 +88,12 @@ export function registerImageRoutes(app: FastifyInstance, sourceRegistry: Source
 
         const cached = cache.get(target.href);
         if (cached) {
-            return reply.header('Content-Type', cached.contentType).header('Cache-Control', 'public, max-age=86400').header('X-Cache', 'hit').send(cached.body);
+            return reply
+                .headers(IMAGE_SECURITY_HEADERS)
+                .header('Content-Type', cached.contentType)
+                .header('Cache-Control', 'public, max-age=86400')
+                .header('X-Cache', 'hit')
+                .send(cached.body);
         }
 
         const referer = site ?? `${target.origin}/`;
@@ -104,6 +104,10 @@ export function registerImageRoutes(app: FastifyInstance, sourceRegistry: Source
 
         const image = attempt.image;
         cache.set(target.href, image);
-        return reply.header('Content-Type', image.contentType).header('Cache-Control', 'public, max-age=86400').send(image.body);
+        return reply
+            .headers(IMAGE_SECURITY_HEADERS)
+            .header('Content-Type', image.contentType)
+            .header('Cache-Control', 'public, max-age=86400')
+            .send(image.body);
     });
 }

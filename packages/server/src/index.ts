@@ -1,7 +1,3 @@
-/**
- * Headless Hakuneko service entrypoint.
- * Boots: engine -> database -> event bus -> Fastify (REST + WS + dashboard).
- */
 import fs from 'node:fs';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket, { type WebSocket } from '@fastify/websocket';
@@ -77,7 +73,18 @@ try {
     console.error(`[server] invalid persisted proxy, starting without it: ${proxyBootError}`);
 }
 // credentials stay out of the startup log
-console.log(`[server] outbound proxy: ${activeProxy()?.replace(/\/\/[^@]*@/, '//***@') ?? 'direct connection'}`);
+function maskProxyUrl(raw: string | undefined): string {
+    if (!raw) {
+        return 'direct connection';
+    }
+    try {
+        const url = new URL(raw);
+        return `${url.protocol}//${url.username || url.password ? '***@' : ''}${url.host}`;
+    } catch {
+        return '***';
+    }
+}
+console.log(`[server] outbound proxy: ${maskProxyUrl(activeProxy() ?? undefined)}`);
 
 await createEngine({ dataDirectory: config.dataDirectory });
 const { connectors, failures } = await loadConnectors();
@@ -379,7 +386,7 @@ const app = Fastify({ logger: false });
 await app.register(fastifyWebsocket);
 
 const auth = config.oidc ? new OidcAuthService({ config: config.oidc, db: database }) : undefined;
-registerTokenGuard(app, auth);
+registerTokenGuard(app, auth, { publicUrl: config.oidc?.publicUrl });
 if (auth) {
     await auth.registerRoutes(app);
     console.log(`[server] OIDC auth enabled (issuer: ${config.oidc?.issuer})`);
@@ -391,7 +398,7 @@ registerHealthRoutes(app);
 registerActivityRoutes(app, activity, { library, sourceHealth: healthService }, jobs);
 registerSourceRoutes(app, sourceRegistry, preferredLanguages, hideAdultSourcesPref);
 registerSourceHealthRoutes(app, healthService);
-registerSourceUpdateRoutes(app, config, database, { registry: sourceRegistry, events });
+registerSourceUpdateRoutes(app, config, database, { registry: sourceRegistry, events, shutdown: () => shutdown('sources-update') });
 registerDownloadRoutes(app, queue, sourceRegistry, library);
 registerLibraryRoutes(app, library, scheduler, queue, events, failover, covers, jobs);
 registerSettingsRoutes(app, queue, database, covers);
@@ -462,27 +469,31 @@ startPackPolling({
 await app.listen({ host: config.host, port: config.port });
 console.log(`[server] listening on http://${config.host}:${config.port} (data: ${config.dataDirectory})`);
 
+async function shutdown(signal: string): Promise<void> {
+    if (shuttingDown) {
+        return;
+    }
+    shuttingDown = true;
+    console.log(`[server] received ${signal}, shutting down...`);
+    queue.stop();
+    scheduler.stop();
+    healthService.stop();
+    stopPackPolling();
+    await app.close();
+    cacheStore.dispose();
+    // solved-session pages + Chromium: teardown is ours, not puppeteer's.
+    // The database closes LAST: pool/browser teardown and the last-resort
+    // process handlers still write Activity rows through it.
+    const { closeBrowser, getConnectorPool } = await import('@tanko/core');
+    await getConnectorPool()?.dispose();
+    await closeBrowser().catch(() => undefined);
+    database.close();
+    process.exit(0);
+}
+
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.on(signal, async () => {
-        if (shuttingDown) {
-            return;
-        }
-        shuttingDown = true;
-        console.log(`[server] received ${signal}, shutting down...`);
-        queue.stop();
-        scheduler.stop();
-        healthService.stop();
-        stopPackPolling();
-        await app.close();
-        cacheStore.dispose();
-        // solved-session pages + Chromium: teardown is ours, not puppeteer's.
-        // The database closes LAST: pool/browser teardown and the last-resort
-        // process handlers still write Activity rows through it.
-        const { closeBrowser, getConnectorPool } = await import('@tanko/core');
-        await getConnectorPool()?.dispose();
-        await closeBrowser().catch(() => undefined);
-        database.close();
-        process.exit(0);
+    process.on(signal, () => {
+        void shutdown(signal);
     });
 }
 

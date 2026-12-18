@@ -575,4 +575,32 @@ describe('DownloadQueue', () => {
         expect(queue.sweepFailedJobs()).toBe(0);
         queue.resume();
     });
+
+    it('prunes a failed job whose library entry is gone, keeps one still backed by its entry', () => {
+        const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+        const insertJob = (chapter: string, status: string, entryId: number | null) =>
+            database.db
+                .prepare(
+                    `INSERT INTO download_jobs
+                    (entry_id, source_id, manga_id, chapter_id, manga_title, chapter_title, status, progress, pages_total, pages_done, created_at, updated_at)
+                 VALUES (?, 'prune-source', 'prune-manga', ?, 'Prune', ?, ?, 1, 1, 1, ?, ?)`
+                )
+                .run(entryId, chapter, chapter, status, old, old);
+        insertJob('prune-orphan', 'failed', 9001);
+        insertJob('prune-linked', 'failed', 9002);
+        insertJob('prune-completed', 'completed', 9003);
+        insertJob('prune-untracked', 'failed', null);
+        database.db
+            .prepare(
+                "INSERT INTO library (id, source_id, source_label, manga_id, title, auto_download, added_at) VALUES (9002, 'prune-source', 'Prune', 'prune-manga', 'Prune', 1, ?)"
+            )
+            .run(old);
+
+        queue.updateSettings({ historyRetentionDays: 30 });
+        const remaining = (
+            database.db.prepare('SELECT chapter_id FROM download_jobs WHERE source_id = ? ORDER BY chapter_id').all('prune-source') as any[]
+        ).map(row => row.chapter_id);
+        expect(remaining).toEqual(['prune-linked']);
+        queue.updateSettings({ historyRetentionDays: 0 });
+    });
 });

@@ -9,6 +9,9 @@
  *    linkedom and inline <script> contents + the connector's injection
  *    script are evaluated (see shims/evaluate.ts / evaluate-child.ts)
  */
+import { lookup } from 'node:dns/promises';
+import net from 'node:net';
+import { isPrivateAddress } from '@tanko/shared';
 import { CookieJar } from 'tough-cookie';
 import { browserEnabled, getPageHTML, isAntiBotShell } from './browser.js';
 import { evaluateIsolated } from './evaluate.js';
@@ -102,6 +105,44 @@ async function asLegacyRequest(request: LegacyRequest | string): Promise<LegacyR
  */
 const MAX_IN_FLIGHT_PER_HOST = 5;
 
+/** Global cap on concurrent child-originated (sandboxed) fetches: a page
+ *  script fanning out over many hosts must not flood the network. */
+const MAX_SANDBOX_IN_FLIGHT = 8;
+/** Upper bound of a sandbox fetch budget (the child may send any number). */
+const MAX_SANDBOX_FETCH_TIMEOUT_MS = 60_000;
+
+/** Sandbox requests are untrusted: only public http(s) targets may leave the
+ *  host (same private-range guard as the server's outbound guard). */
+async function assertPublicSandboxTarget(raw: string): Promise<void> {
+    let target: URL;
+    try {
+        target = new URL(raw);
+    } catch {
+        throw new Error(`sandbox fetch blocked: invalid URL ${raw}`);
+    }
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+        throw new Error(`sandbox fetch blocked: only http(s) is allowed (${target.protocol})`);
+    }
+    const host = target.hostname.replace(/^\[(.+)\]$/, '$1');
+    if (net.isIP(host) !== 0) {
+        if (isPrivateAddress(host)) {
+            throw new Error(`sandbox fetch blocked: private address ${host}`);
+        }
+        return;
+    }
+    let records: Array<{ address: string }>;
+    try {
+        records = await lookup(host, { all: true });
+    } catch {
+        throw new Error(`sandbox fetch blocked: cannot resolve ${host}`);
+    }
+    for (const { address } of records) {
+        if (isPrivateAddress(address)) {
+            throw new Error(`sandbox fetch blocked: private address for ${host} (${address})`);
+        }
+    }
+}
+
 /** Attempts (total) for rate-limited responses before giving up. */
 const RATE_LIMIT_ATTEMPTS = 3;
 /** Upper bound honoring a Retry-After hint - longer hints still give up. */
@@ -179,6 +220,8 @@ export class HeadlessRequest {
      * announced delay, so parallel callers don't each collect their own 429.
      */
     private blockedUntil = new Map<string, number>();
+    private sandboxInFlight = 0;
+    private sandboxWaiters: Array<() => void> = [];
 
     constructor() {
         this.userAgent = randomUserAgent();
@@ -322,18 +365,45 @@ export class HeadlessRequest {
         );
     }
 
+    private async acquireSandboxSlot(): Promise<void> {
+        if (this.sandboxInFlight < MAX_SANDBOX_IN_FLIGHT) {
+            this.sandboxInFlight++;
+            return;
+        }
+        await new Promise<void>(resolve => this.sandboxWaiters.push(resolve));
+    }
+
+    private releaseSandboxSlot(): void {
+        const next = this.sandboxWaiters.shift();
+        if (next) {
+            next(); // hand the slot over to the next queued fetch
+            return;
+        }
+        this.sandboxInFlight = Math.max(0, this.sandboxInFlight - 1);
+    }
+
     /**
      * Host-side transport for the sandbox: re-materializes the plain-wire
      * request the child proxied over IPC and runs it through the shared
      * per-host gate + session fetch (cookies, header transforms, backoffs).
      */
     private async fetchSandboxed(pageUrl: string, wire: WireRequest): Promise<WireResponse> {
+        await assertPublicSandboxTarget(wire.url);
+        const timeoutMs =
+            typeof wire.timeoutMs === 'number' && Number.isFinite(wire.timeoutMs)
+                ? Math.min(Math.max(wire.timeoutMs, 1), MAX_SANDBOX_FETCH_TIMEOUT_MS)
+                : MAX_SANDBOX_FETCH_TIMEOUT_MS;
         const headers = new Headers(wire.headers);
         if (!headers.has('x-referer')) {
             headers.set('x-referer', pageUrl);
         }
         const request = new Request(wire.url, { method: wire.method, headers, body: wire.bodyB64 ? Buffer.from(wire.bodyB64, 'base64') : undefined });
-        const response = await this.gate.run(wire.url, () => this.fetch(request, wire.timeoutMs));
-        return { status: response.status, headers: [...response.headers.entries()], bodyB64: Buffer.from(await response.arrayBuffer()).toString('base64') };
+        await this.acquireSandboxSlot();
+        try {
+            const response = await this.gate.run(wire.url, () => this.fetch(request, timeoutMs));
+            return { status: response.status, headers: [...response.headers.entries()], bodyB64: Buffer.from(await response.arrayBuffer()).toString('base64') };
+        } finally {
+            this.releaseSandboxSlot();
+        }
     }
 }

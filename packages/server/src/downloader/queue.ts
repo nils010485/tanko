@@ -13,6 +13,7 @@ import type { DownloadJobDto, DownloadStatus, QueueSettingsDto, QueueStatusDto }
 import JSZip from 'jszip';
 import { addColumn, type Database } from '../db.js';
 import { makeQueries, ownershipGuard } from '../library/context.js';
+import { jobChapterNotLostSql, jobEntryActiveSql } from '../library/rows.js';
 import type { EventBus } from '../ws.js';
 import { finalizeCbz } from './archive.js';
 import { downloadChapterPages } from './chapter-download.js';
@@ -293,7 +294,7 @@ export class DownloadQueue {
         for (const row of fast) {
             changed += this._requeueIfDue(row, Math.min(AUTO_RETRY_BASE_MS * 2 ** row.auto_retries, AUTO_RETRY_CAP_MS));
         }
-        changed += this._sweepRevalidations(skipFilter);
+        changed += this._sweepRevalidations();
         if (changed > 0) {
             this._schedule();
             this._publishStatus();
@@ -323,15 +324,16 @@ export class DownloadQueue {
      *  (monitoring suspended by the user or the auto-unfollow). The attempt
      *  itself is the probe: getPages is the ground truth, no extra listing
      *  request is needed. */
-    private _sweepRevalidations(filters: string): number {
+    private _sweepRevalidations(): number {
         if (!this.libraryPresent) {
             return 0; // standalone downloader: no library to give the job meaning
         }
         const rows = this.opts.db.db
             .prepare(
                 `SELECT id, auto_retries FROM download_jobs WHERE status = 'failed' AND auto_retries >= ?
-                 AND entry_id IS NOT NULL${filters}
-                 AND NOT EXISTS(SELECT 1 FROM library l WHERE l.id = download_jobs.entry_id AND (l.hidden = 1 OR l.paused = 1))`
+                 AND entry_id IS NOT NULL
+                 AND ${jobEntryActiveSql()}
+                 AND ${jobChapterNotLostSql()}`
             )
             .all(AUTO_RETRY_MAX) as Array<{ id: number; auto_retries: number }>;
         let changed = 0;
@@ -482,13 +484,15 @@ export class DownloadQueue {
     /** Delete finished jobs (completed/failed/cancelled), optionally scoped to
      *  one finished status; returns the number removed. */
     clearHistory(status?: DownloadStatus): number {
-        const scoped = status === 'completed' || status === 'failed' || status === 'cancelled' ? `status = '${status}'` : '1 = 1';
-        return this._deleteFinished(scoped);
+        if (status === undefined) {
+            return this._deleteFinished('1 = 1');
+        }
+        return this._deleteFinished('status = ?', [status]);
     }
 
     /** Remove a single finished job from the history (per-row dismiss). */
     dismiss(jobId: number): boolean {
-        return this._deleteFinished(`id = ${jobId}`) > 0;
+        return this._deleteFinished('id = ?', [jobId]) > 0;
     }
 
     stop(): void {
@@ -549,19 +553,20 @@ export class DownloadQueue {
     }
 
     /** Drop finished jobs older than the configured retention; 0 keeps
-     *  everything. Entry-linked failed jobs are exempt: they carry the slow
-     *  revalidation promise (a paused entry freezes them mid-ladder, a 'lost'
-     *  chapter freezes its job) - pruning them would strand the chapter with
-     *  no job behind it, resurrecting the abandoned-chapter gap. */
+     *  everything. Failed jobs still backed by a library entry are exempt:
+     *  they carry the slow revalidation promise (a paused entry freezes them
+     *  mid-ladder, a 'lost' chapter freezes its job) - pruning them would
+     *  strand the chapter with no job behind it. A failed job whose entry is
+     *  gone has nothing left to revalidate and is pruned like the rest. */
     private _pruneHistory(): void {
         const days = this._retentionDays();
         if (days <= 0) {
             return;
         }
         // updated_at is ISO-8601, so a lexicographic cutoff works
-        this._deleteFinished(
-            `updated_at < '${new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()}' AND NOT (status = 'failed' AND entry_id IS NOT NULL)`
-        );
+        const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+        const entryExempt = this.libraryPresent ? " AND NOT (status = 'failed' AND EXISTS(SELECT 1 FROM library l WHERE l.id = download_jobs.entry_id))" : '';
+        this._deleteFinished(`updated_at < ?${entryExempt}`, [cutoff]);
     }
 
     private _schedule(): void {
@@ -755,14 +760,14 @@ export class DownloadQueue {
 
     /** Shared delete for finished jobs (history clear + retention prune):
      *  drops the rows and notifies WS clients via job.removed. */
-    private _deleteFinished(where: string): number {
-        const ids = (this.opts.db.db.prepare(`SELECT id FROM download_jobs WHERE ${FINISHED_JOBS} AND ${where}`).all() as unknown as Array<{ id: number }>).map(
-            row => row.id
-        );
+    private _deleteFinished(where: string, params: (string | number)[] = []): number {
+        const ids = (
+            this.opts.db.db.prepare(`SELECT id FROM download_jobs WHERE ${FINISHED_JOBS} AND ${where}`).all(...params) as unknown as Array<{ id: number }>
+        ).map(row => row.id);
         if (ids.length === 0) {
             return 0;
         }
-        const removed = Number(this.opts.db.db.prepare(`DELETE FROM download_jobs WHERE ${FINISHED_JOBS} AND ${where}`).run().changes);
+        const removed = Number(this.opts.db.db.prepare(`DELETE FROM download_jobs WHERE ${FINISHED_JOBS} AND ${where}`).run(...params).changes);
         for (const id of ids) {
             this.opts.events.publish({ type: 'job.removed', jobId: id });
         }
@@ -806,12 +811,7 @@ export class DownloadQueue {
         }
         return (
             this.opts.db.db
-                .prepare(
-                    `SELECT 1 AS ok FROM download_jobs j
-                     WHERE j.id = ?
-                       AND EXISTS(SELECT 1 FROM library l WHERE l.id = j.entry_id AND l.source_id = j.source_id AND l.hidden = 0 AND l.paused = 0)
-                       AND NOT EXISTS(SELECT 1 FROM library_chapters lc WHERE lc.entry_id = j.entry_id AND lc.chapter_id = j.chapter_id AND lc.status = 'lost')`
-                )
+                .prepare(`SELECT 1 AS ok FROM download_jobs j WHERE j.id = ? AND ${jobEntryActiveSql('j')} AND ${jobChapterNotLostSql('j')}`)
                 .get(row.id) !== undefined
         );
     }

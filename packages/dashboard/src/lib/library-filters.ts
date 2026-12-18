@@ -4,6 +4,7 @@
  * view and its card components.
  */
 import type { LibraryEntryDto } from '@tanko/shared';
+import { safeStorage } from './storage.js';
 
 export type ViewMode = 'grid' | 'grid-compact' | 'list';
 export type SortKey = 'recent' | 'title' | 'progress' | 'new' | 'gap';
@@ -72,13 +73,25 @@ export const SORTERS: Record<SortKey, (a: LibraryEntryDto, b: LibraryEntryDto) =
 };
 
 export function loadView(): ViewMode {
-    const view = localStorage.getItem(VIEW_KEY);
+    const view = safeStorage.get(VIEW_KEY);
     return view === 'list' || view === 'grid-compact' ? view : 'grid';
 }
 
 export function loadPrefs(): DisplayPrefs {
     try {
-        return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') };
+        const parsed: unknown = JSON.parse(safeStorage.get(PREFS_KEY) ?? '{}');
+        if (typeof parsed !== 'object' || parsed === null) {
+            return DEFAULT_PREFS;
+        }
+        const stored = parsed as Record<string, unknown>;
+        const prefs = { ...DEFAULT_PREFS };
+        for (const key of Object.keys(DEFAULT_PREFS) as Array<keyof DisplayPrefs>) {
+            const value = stored[key];
+            if (typeof value === 'boolean') {
+                prefs[key] = value;
+            }
+        }
+        return prefs;
     } catch {
         return DEFAULT_PREFS;
     }

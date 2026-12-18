@@ -200,6 +200,43 @@ describe('CoverService', () => {
         expect(meta.height).toBe(600);
     });
 
+    it('rejects a zip entry whose declared size exceeds the source cap before inflating it', async () => {
+        const entry = addEntry('Zip Bomb');
+        const folder = path.join(tmpDir, 'bomb-series');
+        fs.mkdirSync(folder, { recursive: true });
+        const file = path.join(folder, 'bomb.cbz');
+        const zip = new JSZip();
+        zip.file('001.png', await page({ r: 255, g: 0, b: 0 }));
+        const buffer = await zip.generateAsync({ type: 'nodebuffer' });
+        const central = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+        const local = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+        buffer.writeUInt32LE(50 * 1024 * 1024, central + 24);
+        buffer.writeUInt32LE(50 * 1024 * 1024, local + 22);
+        fs.writeFileSync(file, buffer);
+        addChapter(entry, 'Chapter 1', file);
+
+        expect(await covers.generateForEntry(entry)).toBe(false);
+        expect(covers.hasCover(entry)).toBe(false);
+    });
+
+    it('resets the running flag when the scan fails before the loop', async () => {
+        const brokenDir = fs.mkdtempSync(path.join(os.tmpdir(), 'haku-covers-broken-'));
+        const brokenDb = new Database(brokenDir);
+        brokenDb.db.exec('CREATE TABLE library (id INTEGER PRIMARY KEY)');
+        const broken = new CoverService({ db: brokenDb, events: new EventBus() });
+        try {
+            expect(broken.regenerate().started).toBe(true);
+            const startedAt = Date.now();
+            while (broken.status().running && Date.now() - startedAt < 5000) {
+                await new Promise(resolve => setTimeout(resolve, 20));
+            }
+            expect(broken.status().running).toBe(false);
+        } finally {
+            brokenDb.close();
+            fs.rmSync(brokenDir, { recursive: true, force: true });
+        }
+    });
+
     it('clears the cache', () => {
         covers.clear();
         expect(covers.coveredEntryIds().size).toBe(0);

@@ -34,7 +34,6 @@ const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bm
 /** Also match frequent misspellings of the chapter marker. */
 const CHAPTER_MARKER = '(?:ch(?:apter|aopter|apoter|apte|ap)?|épisode|episode)';
 
-/** Pre-built marker pattern: "ch 001", "chapter-12", "episode 3" (+ typos "chaopter", "chapte"). */
 const CHAPTER_NUMBER_PATTERN = new RegExp(`\\b${CHAPTER_MARKER}\\b[\\s._#-]*(\\d+(?:[.,]\\d+)?)`, 'i');
 
 /** Extract a chapter number from a filename or chapter title. */

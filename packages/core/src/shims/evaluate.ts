@@ -8,9 +8,10 @@
  *  - the child runs with `--permission` (read-only allow-list), a wiped env
  *    and is SIGKILLed past the caller's timeout;
  *  - if the hardened spawn is refused (older node, restricted environment),
- *    retry once without the permission flags, and as a last resort fall back
- *    to the in-process evaluation (same code, weakest containment -
- *    TANKO_EVAL_INPROCESS=1 forces it).
+ *    retry once without the permission flags; if even that cannot boot, the
+ *    sandbox fails closed (throws) and re-arms hardened after a cooldown.
+ *    TANKO_EVAL_INPROCESS=1 is the only explicit opt-in to the weaker
+ *    in-process evaluation (connector workers / tests).
  */
 import { fork } from 'node:child_process';
 import fs from 'node:fs';
@@ -26,6 +27,20 @@ const INPROCESS_ENV = 'TANKO_EVAL_INPROCESS';
 
 type ChildMode = 'unknown' | 'hardened' | 'plain' | 'unavailable';
 let childMode: ChildMode = 'unknown';
+/** A degraded sandbox retries the hardened spawn after this cooldown: one
+ *  transient boot failure must not strip containment for the process lifetime. */
+const CHILD_MODE_RETRY_MS = 60_000;
+
+function degradeChild(mode: 'plain' | 'unavailable', reason: string): void {
+    childMode = mode;
+    const outcome = mode === 'plain' ? 'running unsandboxed' : 'sandbox unavailable';
+    console.error(`[evaluate] hardened sandbox child refused to boot (${reason}); ${outcome}, retrying hardened in ${CHILD_MODE_RETRY_MS / 1000}s`);
+    setTimeout(() => {
+        if (childMode === mode) {
+            childMode = 'unknown';
+        }
+    }, CHILD_MODE_RETRY_MS).unref();
+}
 
 type ParentToChild =
     | { type: 'evaluate'; payload: EvalPayload }
@@ -74,11 +89,14 @@ function currentMode(): ChildMode {
     return childMode;
 }
 
-/** Run one evaluation: hardened child > plain child > in-process fallback. */
+/** Run one evaluation: hardened child > plain child > fail closed. */
 export async function evaluateIsolated(payload: EvalPayload, fetchVia: FetchVia): Promise<unknown> {
-    const mode = currentMode();
-    if (mode === 'unavailable' || process.env[INPROCESS_ENV] === '1') {
+    if (process.env[INPROCESS_ENV] === '1') {
         return unwrap(await runPageEvaluation(payload, fetchVia));
+    }
+    const mode = currentMode();
+    if (mode === 'unavailable') {
+        throw new Error('evaluation sandbox unavailable');
     }
     if (mode === 'plain') {
         return unwrap(await withChild(payload, fetchVia, false));
@@ -134,7 +152,7 @@ async function withChild(payload: EvalPayload, fetchVia: FetchVia, hardened: boo
             // refused to boot: unknown --permission flag on this node, or a
             // bare runtime that cannot even load the entry. A kill-timer exit
             // is a slow script, not a broken sandbox: keep the current mode.
-            childMode = hardened ? 'plain' : 'unavailable';
+            degradeChild(hardened ? 'plain' : 'unavailable', `exit code ${String(code)}, signal ${String(signal)}`);
         }
         finish({ ok: false, error: `evaluation worker exited (code ${String(code)}, signal ${String(signal)})` });
     });

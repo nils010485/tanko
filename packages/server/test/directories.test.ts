@@ -94,6 +94,12 @@ describe('allocateDirectory', () => {
         expect(directoryOf(owner)).toBe('Can’t Stop Me');
         expect(allocateDirectory(ctx, { title: "Can't Stop Me", sourceLabel: 'Source', layout: 'series' })).toBe("Can't Stop Me (2)");
     });
+
+    it('treats a folder owned under another spelling as taken', () => {
+        const owner = insertEntry('Foo', 'Tapas');
+        database.db.prepare('UPDATE library SET directory = ? WHERE id = ?').run('Tapas/Foo', owner);
+        expect(allocateDirectory(ctx, { title: 'foo', sourceLabel: 'Tapas', layout: 'source' })).toBe('Tapas/foo (2)');
+    });
 });
 
 describe('backfillDirectories', () => {

@@ -61,6 +61,158 @@ export function isOverrideValue(value: unknown): value is OverrideValue {
     return typeof value === 'object' && value !== null && Object.values(value).every(item => typeof item === 'string');
 }
 
+const BLOCKED_V4_RANGES: Array<[string, number]> = [
+    ['0.0.0.0', 8],
+    ['10.0.0.0', 8],
+    ['100.64.0.0', 10],
+    ['127.0.0.0', 8],
+    ['169.254.0.0', 16],
+    ['172.16.0.0', 12],
+    ['192.0.0.0', 24],
+    ['192.168.0.0', 16],
+    ['198.18.0.0', 15],
+    ['240.0.0.0', 4]
+];
+const BLOCKED_V6_RANGES: Array<[string, number]> = [
+    ['::', 128],
+    ['::1', 128],
+    ['64:ff9b::', 96],
+    ['2002::', 16],
+    ['fc00::', 7],
+    ['fe80::', 10]
+];
+
+function parseIPv4(address: string): number[] | undefined {
+    const parts = address.split('.');
+    if (parts.length !== 4) {
+        return undefined;
+    }
+    const bytes: number[] = [];
+    for (const part of parts) {
+        if (!/^(0|[1-9]\d{0,2})$/.test(part)) {
+            return undefined;
+        }
+        const value = Number(part);
+        if (value > 255) {
+            return undefined;
+        }
+        bytes.push(value);
+    }
+    return bytes;
+}
+
+function parseIPv6(address: string): number[] | undefined {
+    const halves = address.toLowerCase().split('::');
+    if (halves.length > 2) {
+        return undefined;
+    }
+    const parseSide = (side: string): number[] | undefined => {
+        if (!side) {
+            return [];
+        }
+        const groups: number[] = [];
+        for (const token of side.split(':')) {
+            if (token.includes('.')) {
+                const v4 = parseIPv4(token);
+                if (!v4) {
+                    return undefined;
+                }
+                groups.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+                continue;
+            }
+            if (!/^[0-9a-f]{1,4}$/.test(token)) {
+                return undefined;
+            }
+            groups.push(Number.parseInt(token, 16));
+        }
+        return groups;
+    };
+    const head = parseSide(halves[0]);
+    if (!head) {
+        return undefined;
+    }
+    let groups: number[];
+    if (halves.length === 1) {
+        if (head.length !== 8) {
+            return undefined;
+        }
+        groups = head;
+    } else {
+        const tail = parseSide(halves[1]);
+        if (!tail) {
+            return undefined;
+        }
+        const missing = 8 - head.length - tail.length;
+        if (missing < 1) {
+            return undefined;
+        }
+        groups = [...head, ...new Array<number>(missing).fill(0), ...tail];
+    }
+    const bytes: number[] = [];
+    for (const group of groups) {
+        bytes.push(group >> 8, group & 0xff);
+    }
+    return bytes;
+}
+
+function matchesPrefix(bytes: number[], network: number[], bits: number): boolean {
+    const fullBytes = Math.floor(bits / 8);
+    for (let i = 0; i < fullBytes; i++) {
+        if (bytes[i] !== network[i]) {
+            return false;
+        }
+    }
+    const remainder = bits % 8;
+    if (remainder === 0) {
+        return true;
+    }
+    const mask = (0xff << (8 - remainder)) & 0xff;
+    return (bytes[fullBytes] & mask) === (network[fullBytes] & mask);
+}
+
+function inRanges(bytes: number[], ranges: Array<[string, number]>, parse: (value: string) => number[] | undefined): boolean {
+    return ranges.some(([network, bits]) => {
+        const prefix = parse(network);
+        return prefix !== undefined && matchesPrefix(bytes, prefix, bits);
+    });
+}
+
+function isPrivateIPv4(bytes: number[]): boolean {
+    return inRanges(bytes, BLOCKED_V4_RANGES, parseIPv4);
+}
+
+/**
+ * True for private/loopback/link-local/reserved addresses (IPv4, IPv6 and
+ * IPv4-mapped IPv6). Browser-safe: no node:net dependency.
+ */
+export function isPrivateAddress(address: string): boolean {
+    const v4 = parseIPv4(address);
+    if (v4) {
+        return isPrivateIPv4(v4);
+    }
+    const v6 = parseIPv6(address);
+    if (!v6) {
+        return false;
+    }
+    const mapped = address.match(/^::ffff:(.+)$/i);
+    if (mapped) {
+        const tail = mapped[1];
+        if (parseIPv4(tail)) {
+            return isPrivateAddress(tail);
+        }
+        const groups = tail.split(':');
+        if (groups.length === 2) {
+            const high = Number.parseInt(groups[0], 16);
+            const low = Number.parseInt(groups[1], 16);
+            if (Number.isFinite(high) && Number.isFinite(low)) {
+                return isPrivateIPv4([high >> 8, high & 0xff, low >> 8, low & 0xff]);
+            }
+        }
+        return true;
+    }
+    return inRanges(v6, BLOCKED_V6_RANGES, parseIPv6);
+}
+
 export interface SourcesPackStatus {
     running: boolean;
     last: { date: string; version: string } | null;

@@ -33,6 +33,13 @@ function now(): string {
 
 /** Match every pending series against usable sources (bounded concurrency). */
 export async function matchAll(ctx: MatcherContext, jobId: number, options: ImportOptions): Promise<void> {
+    const pending = () =>
+        ctx.sql.prepare(`SELECT * FROM import_series WHERE job_id = ? AND status = 'pending' ORDER BY name LIMIT 1`).get(jobId) as unknown as
+            | SeriesRow
+            | undefined;
+    if (!pending()) {
+        return;
+    }
     const preferred = ctx.getPreferredLanguages();
     let sources = await ctx.listSources();
     sources = sources.filter(
@@ -54,11 +61,6 @@ export async function matchAll(ctx: MatcherContext, jobId: number, options: Impo
     if (sources.length === 0) {
         throw new Error('Aucune source utilisable (langue/santé) pour le matching');
     }
-
-    const pending = () =>
-        ctx.sql.prepare(`SELECT * FROM import_series WHERE job_id = ? AND status = 'pending' ORDER BY name LIMIT 1`).get(jobId) as unknown as
-            | SeriesRow
-            | undefined;
 
     const concurrency = Math.max(1, options.concurrency ?? MATCH_CONCURRENCY);
     const worker = async () => {

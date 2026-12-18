@@ -3,14 +3,14 @@
  * (HeadlessRequest._evaluateInPage → isolated evaluation child).
  *
  * The sandbox intentionally runs in a dedicated child process: a remote page
- * script must never reach the server process (env, fs, cookie jar). These
- * tests encode the contract - they fail if the evaluation falls back
- * in-process (TANKO_EVAL_INPROCESS=1), which is exactly the point.
+ * script must never reach the server process (env, fs, cookie jar), and its
+ * egress is limited to public http(s) targets. These tests encode the
+ * contract - they also fail if the evaluation falls back in-process.
  */
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { HeadlessRequest } from '@tanko/core';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 const EMPTY_PAGE = '<html><head><title>t</title></head><body>content</body></html>';
 
@@ -70,21 +70,58 @@ describe('evaluation sandbox isolation', () => {
     });
 
     describe('sandbox fetch/ajax ride the session transport', () => {
-        let server: ReturnType<typeof countingServer>;
-        beforeAll(async () => {
-            server = countingServer();
-            await server.start();
-        });
-        afterAll(async () => {
-            await server.close();
+        const realFetch = globalThis.fetch;
+        afterEach(() => {
+            globalThis.fetch = realFetch;
         });
 
         it('proxies $.ajax through the parent (relative URL, page referer)', async () => {
+            const pageUrl = 'http://93.184.216.34/page';
+            let seenUrl = '';
+            let seenReferer: string | null = null;
+            globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+                seenUrl = String(input);
+                seenReferer = new Headers(init?.headers).get('referer');
+                return new Response('ajax-body', { status: 200, headers: { 'content-type': 'text/plain' } });
+            }) as typeof fetch;
+
             const script = '$.ajax("/data").then(function (text) { return text; })';
-            const result = await new HeadlessRequest()._evaluateInPage(server.url(), EMPTY_PAGE, script, 15000);
+            const result = await new HeadlessRequest()._evaluateInPage(pageUrl, EMPTY_PAGE, script, 15000);
             expect(result).toBe('ajax-body');
-            expect(server.requests()).toBeGreaterThanOrEqual(1);
-            expect(server.lastReferer()).toBe(server.url());
+            expect(seenUrl).toBe('http://93.184.216.34/data');
+            expect(seenReferer).toBe(pageUrl);
+        });
+
+        it('blocks private egress from the sandbox', async () => {
+            const server = countingServer();
+            await server.start();
+            try {
+                await expect(new HeadlessRequest()._evaluateInPage(server.url(), EMPTY_PAGE, '$.ajax("/data")', 15000)).rejects.toThrow(
+                    /sandbox fetch blocked: private address/
+                );
+                expect(server.requests()).toBe(0);
+            } finally {
+                await server.close();
+            }
+        });
+
+        it('caps concurrent sandbox fetches', async () => {
+            let inFlight = 0;
+            let peak = 0;
+            globalThis.fetch = (async () => {
+                inFlight++;
+                peak = Math.max(peak, inFlight);
+                await new Promise(resolve => setTimeout(resolve, 25));
+                inFlight--;
+                return new Response('ok', { status: 200 });
+            }) as typeof fetch;
+
+            const script = `Promise.all(Array.from({ length: 12 }, function (_, i) {
+                return fetch('http://93.184.216.' + (i + 1) + '/x').then(function (r) { return r.text(); });
+            })).then(function (all) { return all.length; })`;
+            const result = await new HeadlessRequest()._evaluateInPage('http://93.184.216.1/page', EMPTY_PAGE, script, 15000);
+            expect(result).toBe(12);
+            expect(peak).toBe(8);
         });
     });
 });
@@ -92,10 +129,8 @@ describe('evaluation sandbox isolation', () => {
 /** Tiny origin server answering /data - used to observe the proxied subrequest. */
 function countingServer() {
     let hits = 0;
-    let referer = '';
-    const server = http.createServer((request, response) => {
+    const server = http.createServer((_request, response) => {
         hits++;
-        referer = String(request.headers.referer ?? '');
         response.writeHead(200, { 'content-type': 'text/plain' });
         response.end('ajax-body');
     });
@@ -103,7 +138,6 @@ function countingServer() {
         start: () => new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve)),
         url: () => `http://127.0.0.1:${(server.address() as AddressInfo).port}/page`,
         requests: () => hits,
-        lastReferer: () => referer,
         close: () => new Promise<void>(resolve => server.close(() => resolve()))
     };
 }

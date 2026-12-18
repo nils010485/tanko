@@ -1,7 +1,3 @@
-/**
- * Cache abstraction (SQLite-backed, see sqlite-store.ts). Values are
- * JSON-serializable, entries expire (TTL).
- */
 export interface CacheStore {
     /** Returns the cached value, or undefined when missing/expired. Values may be
      *  shared between callers (in-memory tier): treat them as immutable. */

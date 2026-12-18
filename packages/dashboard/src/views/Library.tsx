@@ -36,6 +36,7 @@ import {
     VIEW_KEY,
     type ViewMode
 } from '../lib/library-filters.js';
+import { safeStorage } from '../lib/storage.js';
 
 export default function Library({
     library,
@@ -148,10 +149,10 @@ export default function Library({
     }, [menuFor]);
 
     useEffect(() => {
-        localStorage.setItem(VIEW_KEY, view);
+        safeStorage.set(VIEW_KEY, view);
     }, [view]);
     useEffect(() => {
-        localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+        safeStorage.set(PREFS_KEY, JSON.stringify(prefs));
     }, [prefs]);
 
     // long-press on a card or row enters selection mode and toggles that entry

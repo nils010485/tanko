@@ -46,12 +46,22 @@ export function registerDownloadRoutes(app: FastifyInstance, queue: DownloadQueu
     }>('/api/downloads', async (request, reply) => {
         const body = request.body;
         if (
-            !body?.sourceId ||
-            !body?.mangaId ||
+            typeof body?.sourceId !== 'string' ||
+            !body.sourceId ||
+            typeof body?.mangaId !== 'string' ||
+            !body.mangaId ||
             typeof body.mangaTitle !== 'string' ||
             !body.mangaTitle.trim() ||
             !Array.isArray(body?.chapters) ||
-            body.chapters.length === 0
+            body.chapters.length === 0 ||
+            !body.chapters.every(
+                chapter =>
+                    chapter !== null &&
+                    typeof chapter === 'object' &&
+                    typeof chapter.id === 'string' &&
+                    chapter.id.length > 0 &&
+                    typeof chapter.title === 'string'
+            )
         ) {
             return reply.code(400).send({ error: 'Body must contain sourceId, mangaId, mangaTitle and a non-empty chapters array' });
         }

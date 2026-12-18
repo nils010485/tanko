@@ -4,7 +4,7 @@
  * that survives server restarts (in addition to the live WS stream).
  */
 import type { ActivityLogDto, LogCategory, LogLevel } from '@tanko/shared';
-import type { Database } from '../db.js';
+import { addColumn, type Database } from '../db.js';
 
 /** Rows kept in the table; older entries are pruned on insert. */
 const RETENTION_ROWS = 1000;
@@ -43,16 +43,11 @@ export class ActivityService {
         // structured events: rows written before v2 keep NULL everywhere and
         // read back as legacy 'system' entries with their raw message
         const columns = this.db.db.prepare('PRAGMA table_info(activity_log)').all() as Array<{ name: string }>;
-        const addColumn = (name: string, ddl: string) => {
-            if (!columns.some(column => column.name === name)) {
-                this.db.db.exec(`ALTER TABLE activity_log ADD COLUMN ${ddl}`);
-            }
-        };
-        addColumn('category', 'category TEXT');
-        addColumn('code', 'code TEXT');
-        addColumn('params', 'params TEXT');
-        addColumn('entry_id', 'entry_id INTEGER');
-        addColumn('source_id', 'source_id TEXT');
+        addColumn(this.db, 'activity_log', columns, 'category', 'category TEXT');
+        addColumn(this.db, 'activity_log', columns, 'code', 'code TEXT');
+        addColumn(this.db, 'activity_log', columns, 'params', 'params TEXT');
+        addColumn(this.db, 'activity_log', columns, 'entry_id', 'entry_id INTEGER');
+        addColumn(this.db, 'activity_log', columns, 'source_id', 'source_id TEXT');
     }
 
     /** Persist one entry; returns its row id (used to tag the broadcast WS event). */

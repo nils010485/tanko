@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "workspaces": [
     "packages/shared",
@@ -24,7 +24,9 @@
     "screenshots": "node scripts/screenshots.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "~2.5.9"
+    "@biomejs/biome": "2.5.15",
+    "puppeteer-core": "^25.17.0",
+    "ws": "^8.23.0"
   },
   "overrides": {
     "@puppeteer/browsers": "^3.2.7",
@@ -32,6 +34,10 @@
     "ip-address": "^10.7.6",
     "source-map-js": "^1.2.2",
     "fast-uri@^3": "^3.1.9",
-    "fast-uri@^4": "^4.2.3"
+    "fast-uri@^4": "^4.2.3",
+    "css-what": "^8.1.0",
+    "minimatch": "^11.0.10",
+    "zod": "^4.6.6",
+    "rebrowser-puppeteer-core": "^25.16.0"
   }
 }

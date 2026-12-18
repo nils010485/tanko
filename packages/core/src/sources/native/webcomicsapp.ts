@@ -9,7 +9,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { SourceError } from '../types.js';
-import { absoluteUrl, checkHealthViaSearch, fetchRefererImage, lazySrc, noPagesError, pinToOrigin } from './http.js';
+import { absoluteUrl, chapterNumber, checkHealthViaSearch, fetchRefererImage, fetchWithTimeout, lazySrc, noPagesError, pinToOrigin } from './http.js';
 
 export class WebComicsAppConnector implements SourceAdapter {
     readonly kind = 'native' as const;
@@ -20,10 +20,9 @@ export class WebComicsAppConnector implements SourceAdapter {
     readonly url = this.base;
 
     private async _getText(url: string): Promise<string> {
-        const response = await fetch(url, {
+        const response = await fetchWithTimeout(url, {
             headers: { 'user-agent': randomUserAgent(), accept: 'text/html' },
-            redirect: 'follow',
-            signal: AbortSignal.timeout(30_000)
+            redirect: 'follow'
         });
         if (!response.ok) {
             throw new SourceError(`HTTP ${response.status} sur ${new URL(url).pathname}`, this.id);
@@ -74,9 +73,7 @@ export class WebComicsAppConnector implements SourceAdapter {
         if (chapters.size === 0) {
             throw new SourceError(`No chapters found for "${manga.title}" on ${this.label}`, this.id);
         }
-        return [...chapters.values()].sort(
-            (a, b) => Number(a.id.match(/\/bl\/[^/]+\/(\d+)\//)?.[1] || 0) - Number(b.id.match(/\/bl\/[^/]+\/(\d+)\//)?.[1] || 0)
-        );
+        return [...chapters.values()].sort((a, b) => chapterNumber(a.id, 0) - chapterNumber(b.id, 0));
     }
 
     /** The reader only renders its images after hydration + scrolling. */

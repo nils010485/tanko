@@ -13,7 +13,7 @@
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { SourceError } from '../types.js';
-import { absoluteUrl, checkHealthViaProbe, fetchNativeText, noPagesError, pinToOrigin } from './http.js';
+import { absoluteUrl, chapterNumber, checkHealthViaProbe, fetchNativeText, noPagesError, pinToOrigin } from './http.js';
 
 interface DrakeSeries {
     slug: string;
@@ -175,7 +175,7 @@ export class DrakeScansConnector implements SourceAdapter {
         if (chapters.length === 0) {
             throw new SourceError(`No chapters found for "${manga.title}" on ${this.label}`, this.id);
         }
-        return chapters.sort((a, b) => Number(a.id.match(/chapter\/(\d+(?:\.\d+)?)/)?.[1] || 0) - Number(b.id.match(/chapter\/(\d+(?:\.\d+)?)/)?.[1] || 0));
+        return chapters.sort((a, b) => chapterNumber(a.id, 0) - chapterNumber(b.id, 0));
     }
 
     async getPages(_manga: MangaInfo, chapter: ChapterInfo): Promise<PageList> {

@@ -448,6 +448,7 @@ export async function browserCapturePageImages(origin: string, url: string, time
 export async function disposeSessions(): Promise<void> {
     const pages = [...sessions.values()].map(session => session.page);
     sessions.clear();
+    solveFailures.clear();
     inflight.clear();
     await Promise.all(pages.map(page => page.close().catch(() => undefined)));
 }

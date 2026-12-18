@@ -9,7 +9,7 @@
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { errorMessage, SourceError } from '../types.js';
-import { absoluteUrl, checkHealthViaProbe, fetchRefererImage, noPagesError } from './http.js';
+import { absoluteUrl, checkHealthViaProbe, fetchRefererImage, fetchWithTimeout, noPagesError } from './http.js';
 
 interface ComizySearchItem {
     id?: string;
@@ -48,7 +48,7 @@ export class ComizyConnector implements SourceAdapter {
 
     private async _getJson<T>(url: string): Promise<T> {
         try {
-            const response = await fetch(url, {
+            const response = await fetchWithTimeout(url, {
                 headers: { 'user-agent': randomUserAgent(), accept: 'application/json' },
                 redirect: 'follow'
             });

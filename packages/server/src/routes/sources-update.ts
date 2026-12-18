@@ -17,7 +17,7 @@ export function registerSourceUpdateRoutes(
     app: FastifyInstance,
     config: ServerConfig,
     database: Database,
-    deps: { registry: SourceRegistry; events: EventBus }
+    deps: { registry: SourceRegistry; events: EventBus; shutdown: () => Promise<void> }
 ): void {
     app.get('/api/sources/update', async (): Promise<SourcesUpdateStatus> => ({ ...getUpdateStatus(database), pack: getPackStatus(database) }));
 
@@ -41,7 +41,7 @@ export function registerSourceUpdateRoutes(
             }
             const restart = changed && process.env.CONNECTORS_AUTO_RESTART !== '0';
             if (restart) {
-                setTimeout(() => process.exit(0), 1000);
+                reply.raw.once('finish', () => void deps.shutdown());
             }
             return reply.send({ info, pack, changed, restart });
         } catch (error) {

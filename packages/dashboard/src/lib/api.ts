@@ -251,7 +251,7 @@ export const api = {
         }),
     rollbackMigration: (entryId: number) =>
         request<{ ok: boolean; entry: LibraryEntryDto | null }>(`/api/library/${entryId}/migration/rollback`, { method: 'POST' }),
-    entryAlternatives: (entryId: number) => request<SourceAlternativesResponseDto>(`/api/library/${entryId}/alternatives`),
+    entryAlternatives: (entryId: number) => request<SourceAlternativesResponseDto>(`/api/library/${entryId}/alternatives`, { method: 'POST' }),
     migrateToSource: (entryId: number, target: SourceAlternativeDto) =>
         request<{ kept: number; total: number; entry: LibraryEntryDto | null }>(`/api/library/${entryId}/migrate`, {
             method: 'POST',

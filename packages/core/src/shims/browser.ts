@@ -87,7 +87,7 @@ export function retainBrowser(): () => void {
     activeUses++;
     return () => {
         if (--activeUses === 0) {
-            void import('./browser-session.js').then(module => module.reapIfIdle());
+            void import('./browser-session.js').then(module => module.reapIfIdle()).catch(() => undefined);
         }
     };
 }
@@ -187,10 +187,10 @@ async function launch(): Promise<Browser> {
         throw new Error('No Chromium binary found');
     }
     await killOrphanedLaunch();
+    const sandboxDisabled = process.env.TANKO_BROWSER_NO_SANDBOX === '1' || process.getuid?.() === 0;
     const args = [
         ...(flag ? [flag] : []),
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
+        ...(sandboxDisabled ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
         '--disable-dev-shm-usage',
         '--disable-gpu',
         '--no-first-run',

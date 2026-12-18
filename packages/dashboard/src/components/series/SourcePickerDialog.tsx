@@ -60,7 +60,6 @@ export function SourcePickerDialog({
                 {entry.sourceLabel} · {t('library.chaptersCount', { n: entry.chapterCount })} ({t('series.changeSourceCurrent')})
             </div>
 
-            {/* linked provenances: recorded alternatives of the same work */}
             <div className="mt-3 rounded-lg border border-line bg-canvas/50 p-3">
                 <div className="break-words text-sm font-semibold text-fg">{t('series.linkedTitle')}</div>
                 <div className="mt-0.5 text-xs text-faint">{t('series.linkedHint')}</div>
@@ -107,7 +106,6 @@ export function SourcePickerDialog({
                 )}
             </div>
 
-            {/* alias editor: the other names the failover searches too (AniList or manual) */}
             <div className="mt-3 rounded-lg border border-line bg-canvas/50 p-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-xs text-faint">{t('series.aliases')}:</span>

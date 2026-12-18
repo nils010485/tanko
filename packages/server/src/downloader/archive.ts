@@ -32,27 +32,23 @@ export async function spillArchiveToDirectory(events: EventBus, zip: JSZip, path
     }
 }
 
-/** Write the CBZ archive (ComicInfo.xml + downloaded pages) to disk. */
+/** Write the CBZ archive (ComicInfo.xml + downloaded pages) to disk: written
+ *  to a .part file, integrity-checked (central directory read-back) and only
+ *  then renamed into place - a failed write leaves no partial CBZ behind. */
 export async function finalizeCbz(zip: JSZip, paths: ChapterPaths, mangaTitle: string, chapterTitle: string, pageCount: number): Promise<void> {
     zip.file('ComicInfo.xml', createComicInfoXML(mangaTitle, chapterTitle, pageCount));
     await fs.promises.mkdir(path.dirname(paths.cbzFile), { recursive: true });
-    const buffer = await zip.generateAsync({ compression: 'STORE', type: 'nodebuffer' });
-    await fs.promises.writeFile(paths.cbzFile, buffer);
-    // integrity check: the archive must hold every page. A corrupt file is
-    // removed so a later run retries instead of treating it as "already
-    // downloaded". Only the zip central directory is read back - re-opening
-    // the whole file would copy it into RAM a third time.
+    const partFile = `${paths.cbzFile}.part`;
     try {
-        const entries = countZipEntries(paths.cbzFile, 'ComicInfo.xml');
+        const buffer = await zip.generateAsync({ compression: 'STORE', type: 'nodebuffer' });
+        await fs.promises.writeFile(partFile, buffer);
+        const entries = countZipEntries(partFile, 'ComicInfo.xml');
         if (entries !== pageCount) {
             throw new Error(`archive incohérente : ${entries}/${pageCount} pages`);
         }
+        await fs.promises.rename(partFile, paths.cbzFile);
     } catch (error) {
-        try {
-            fs.unlinkSync(paths.cbzFile);
-        } catch {
-            /* already gone */
-        }
+        await fs.promises.unlink(partFile).catch(() => undefined);
         throw new Error(`CBZ invalide après écriture : ${(error as Error).message}`);
     }
 }

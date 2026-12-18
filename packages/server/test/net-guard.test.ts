@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { assertPublicHttpUrl, fetchGuarded, isPrivateAddress, readBodyCapped } from '../src/util/net-guard.js';
+import { assertPublicHttpUrl, fetchGuarded, isPrivateAddress, readBodyCapped, readImageResponse } from '../src/util/net-guard.js';
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
 describe('isPrivateAddress', () => {
     it('blocks private/loopback/link-local/reserved IPv4', () => {
@@ -89,6 +91,29 @@ describe('fetchGuarded', () => {
     it('gives up after too many redirects', async () => {
         globalThis.fetch = (async () => new Response(null, { status: 302, headers: { location: 'http://93.184.216.34/loop' } })) as typeof fetch;
         await expect(fetchGuarded('http://93.184.216.34/loop')).rejects.toThrow('Too many redirects');
+    });
+});
+
+describe('readImageResponse', () => {
+    it('accepts raster image types', async () => {
+        for (const contentType of ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']) {
+            const result = await readImageResponse(new Response(PNG, { headers: { 'content-type': `${contentType}; charset=binary` } }), 1024);
+            expect(result).toEqual({ ok: true, contentType, body: PNG });
+        }
+    });
+
+    it('rejects SVG and other non-raster types', async () => {
+        for (const contentType of ['image/svg+xml', 'image/svg', 'text/html', 'application/octet-stream', '']) {
+            const result = await readImageResponse(new Response('<svg onload="alert(1)"/>', { headers: { 'content-type': contentType } }), 1024);
+            expect(result).toEqual({ ok: false, status: 200, contentType });
+        }
+    });
+
+    it('sniffs a bare image type and refuses non-raster bytes', async () => {
+        const png = await readImageResponse(new Response(PNG, { headers: { 'content-type': 'image' } }), 1024);
+        expect(png).toEqual({ ok: true, contentType: 'image/png', body: PNG });
+        const svg = await readImageResponse(new Response('<svg/>', { headers: { 'content-type': 'image' } }), 1024);
+        expect(svg).toEqual({ ok: false, status: 200, contentType: 'image' });
     });
 });
 

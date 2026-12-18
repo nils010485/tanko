@@ -3,6 +3,7 @@
  * scanlation-tag stripping, and bigram Dice similarity (with a token-sorted
  * variant so word order and extra words do not dominate the score).
  */
+import type { MatchConfidence } from '@tanko/shared';
 
 /** Lowercase, strip diacritics, unify apostrophes/quotes, punctuation -> space. */
 export function normalizeTitle(title: string): string {
@@ -134,8 +135,6 @@ export function titleSimilarity(needleRaw: string, candidateRaw: string): number
     }
     return best;
 }
-
-import type { MatchConfidence } from '@tanko/shared';
 
 export type { MatchConfidence };
 

@@ -67,9 +67,10 @@ export class ZeurelScanConnector implements SourceAdapter {
     }
 
     async getChapters(manga: MangaInfo): Promise<ChapterInfo[]> {
-        const html = await this._getText(pinToOrigin(manga.url || manga.id, this.base, { id: this.id }));
+        const seriesUrl = pinToOrigin(manga.url || manga.id, this.base, { id: this.id });
+        const html = await this._getText(seriesUrl);
         const document = parseDocument(html);
-        const slug = new URL(manga.url || manga.id).pathname.match(/\/serie\/([^/]+)/)?.[1];
+        const slug = new URL(seriesUrl).pathname.match(/\/serie\/([^/]+)/)?.[1];
         const chapters: ChapterInfo[] = [];
         const seen = new Set<string>();
         for (const anchor of [...document.querySelectorAll('a[href*="/read/"]')] as Array<HTMLAnchorElement>) {

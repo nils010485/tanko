@@ -10,6 +10,7 @@ import { useToast } from '../components/toast.js';
 import { Badge, Button, Card, EmptyState, Input, ProgressBar, SectionTitle } from '../components/ui.js';
 import { type TFunction, useI18n } from '../i18n/index.js';
 import { api } from '../lib/api.js';
+import { confirmMigrationSuggestion } from '../lib/entry-actions.js';
 import { usePoll } from '../lib/hooks.js';
 import type { LogLine } from '../lib/live.js';
 
@@ -66,7 +67,17 @@ function JobsHeading({ children }: { children: string }) {
     );
 }
 
-export default function Activity({ logs, library, onOpenSeries }: { logs: LogLine[]; library: LibraryEntryDto[]; onOpenSeries: (entryId: number) => void }) {
+export default function Activity({
+    logs,
+    library,
+    onOpenSeries,
+    refreshLibrary
+}: {
+    logs: LogLine[];
+    library: LibraryEntryDto[];
+    onOpenSeries: (entryId: number) => void;
+    refreshLibrary: () => Promise<void>;
+}) {
     const { t, language } = useI18n();
     const toast = useToast();
     const [stats, setStats] = useState<ActivityStatsDto | null>(null);
@@ -150,20 +161,12 @@ export default function Activity({ logs, library, onOpenSeries }: { logs: LogLin
     const answerSuggestion = async (entryId: number, apply: boolean) => {
         setBusy(entryId);
         try {
-            const result = await api.confirmRematch(entryId, apply);
-            if (apply) {
-                toast.success(
-                    t('library.migratedKept', {
-                        title: library.find(entry => entry.id === entryId)?.title ?? '',
-                        kept: result.kept ?? 0,
-                        total: result.total ?? 0
-                    })
-                );
-            } else {
-                toast.info(t('activity.suggestionDismissed'));
-            }
-        } catch (error) {
-            toast.error((error as Error).message);
+            await confirmMigrationSuggestion(
+                { t, toast, refreshLibrary },
+                { id: entryId, title: library.find(entry => entry.id === entryId)?.title ?? '' },
+                apply,
+                { dismissKey: 'activity.suggestionDismissed' }
+            );
         } finally {
             setBusy(null);
         }
@@ -200,7 +203,6 @@ export default function Activity({ logs, library, onOpenSeries }: { logs: LogLin
         <div className="space-y-6">
             <SectionTitle>{t('activity.title')}</SectionTitle>
 
-            {/* system pulse */}
             {stats && (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <Stat label={t('activity.pulse.series')} value={String(stats.series)} />
@@ -210,7 +212,6 @@ export default function Activity({ logs, library, onOpenSeries }: { logs: LogLin
                 </div>
             )}
 
-            {/* running jobs */}
             {jobs.running.length > 0 && (
                 <section className="space-y-3">
                     <JobsHeading>{t('activity.jobs.title')}</JobsHeading>
@@ -231,7 +232,6 @@ export default function Activity({ logs, library, onOpenSeries }: { logs: LogLin
                 </section>
             )}
 
-            {/* recent jobs */}
             {jobs.history.length > 0 && (
                 <section className="space-y-3">
                     <JobsHeading>{t('activity.jobs.history')}</JobsHeading>
@@ -250,7 +250,6 @@ export default function Activity({ logs, library, onOpenSeries }: { logs: LogLin
                 </section>
             )}
 
-            {/* filters */}
             <div className="flex flex-wrap items-center gap-2">
                 <div className="flex overflow-hidden rounded-lg border border-line bg-card text-xs">
                     {LEVELS.map(value => (
@@ -291,7 +290,6 @@ export default function Activity({ logs, library, onOpenSeries }: { logs: LogLin
                 <Input className="ml-auto w-44" value={query} onChange={setQuery} placeholder={t('activity.search')} />
             </div>
 
-            {/* journal */}
             {visible.length === 0 ? (
                 <EmptyState title={t('activity.empty')} hint={t('activity.emptyHint')} icon={<IconActivity size={28} />} />
             ) : (

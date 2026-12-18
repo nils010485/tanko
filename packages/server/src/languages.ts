@@ -27,7 +27,15 @@ const TAG_TO_ISO: Record<string, string> = {
     swedish: 'sv'
 };
 
-/** Normalize a raw language value (tag word or ISO code) to ISO 639-1. */
+/** Non-ISO two-letter codes used by bundled connectors and native adapters. */
+const LANGUAGE_ALIASES: Record<string, string> = {
+    ae: 'ar',
+    cn: 'zh',
+    in: 'id',
+    jp: 'ja',
+    kr: 'ko'
+};
+
 export function normalizeLanguage(value: string): string | undefined {
     const lower = value.trim().toLowerCase();
     if (!lower) {
@@ -36,8 +44,15 @@ export function normalizeLanguage(value: string): string | undefined {
     if (TAG_TO_ISO[lower]) {
         return TAG_TO_ISO[lower];
     }
-    const match = lower.match(/^[a-z]{2}(?:-[a-z]{2})?/);
-    return match ? match[0].slice(0, 2) : undefined;
+    if (LANGUAGE_ALIASES[lower]) {
+        return LANGUAGE_ALIASES[lower];
+    }
+    const match = lower.match(/^[a-z]{2}(?:-[a-z]{2})?$/);
+    if (!match) {
+        return undefined;
+    }
+    const base = match[0].slice(0, 2);
+    return LANGUAGE_ALIASES[base] ?? base;
 }
 
 /** Parse a comma-separated list ("en,fr") into normalized ISO codes. */

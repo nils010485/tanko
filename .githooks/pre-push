@@ -8,5 +8,7 @@ echo "[pre-push] lint..."
 npm run lint
 echo "[pre-push] build... (server tests import @tanko/core's dist)"
 npm run build
+echo "[pre-push] typecheck..."
+npm run typecheck
 echo "[pre-push] tests..."
 npm test

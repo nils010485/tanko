@@ -9,46 +9,16 @@
  *  - pages  : `img.wp-manga-chapter-img` on the chapter page
  */
 
-import { browserEnabled, isAntiBotShell, isChallengeShell } from '../../shims/browser.js';
-import { BROWSER_SESSION_MS, type BrowserResponse, browserCapturePageImages, browserFetch, browserFetchBinary } from '../../shims/browser-session.js';
+import { isAntiBotShell } from '../../shims/browser.js';
+import { browserCapturePageImages, browserFetch, browserFetchBinary } from '../../shims/browser-session.js';
 import { parseDocument } from '../../shims/dom.js';
-import { randomUserAgent, retryAfterMs } from '../../shims/request.js';
+import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { errorMessage, NOT_IN_BROWSER_MODE, SourceError } from '../types.js';
+import { BrowserEscalationTransport, checkHealthWithEscalation, type MinimalResponse, toPlainInit } from './browser-escalation.js';
 import { absoluteUrl, pinToOrigin } from './http.js';
 
 const UA = randomUserAgent();
-
-/** What _request callers actually consume of a Response (fetch or browser). */
-interface MinimalResponse {
-    status: number;
-    ok: boolean;
-    headers: Headers;
-    text(): Promise<string>;
-}
-
-/** Strip browser-forbidden headers (User-Agent, Referer): in-page fetch sends
- *  the browser's real UA and the page URL as Referer - exactly what the
- *  anti-bot expects - and overriding them would throw. */
-function toPlainInit(init: RequestInit): { method?: string; headers?: Record<string, string>; body?: string } {
-    const headers: Record<string, string> = {};
-    const skip = new Set(['user-agent', 'referer']);
-    new Headers(init.headers as HeadersInit | undefined).forEach((value, name) => {
-        if (!skip.has(name.toLowerCase())) {
-            headers[name] = value;
-        }
-    });
-    return { method: init.method, headers, body: typeof init.body === 'string' ? init.body : undefined };
-}
-
-function wrapBrowserResponse(response: BrowserResponse): MinimalResponse {
-    return {
-        status: response.status,
-        ok: response.ok,
-        headers: new Headers(response.headers),
-        text: () => Promise.resolve(response.body)
-    };
-}
 
 /** The search ajax answering a JSON object is the strongest health proof. */
 function parsesAsObject(body: string): boolean {
@@ -128,7 +98,7 @@ export class MadaraConnector implements SourceAdapter {
     private readonly _captureImagePattern?: RegExp;
     /** Sticky browser-mode deadline: 0 = raw HTTP; set when a challenge was
      *  proven, so later requests skip the doomed raw attempt. */
-    private _browserUntil = 0;
+    private readonly _transport: BrowserEscalationTransport;
 
     constructor(options: MadaraOptions) {
         this.id = options.id;
@@ -146,6 +116,7 @@ export class MadaraConnector implements SourceAdapter {
         this._chapterApiPath = options.chapterApiPath;
         this._capturePages = options.capturePages === true;
         this._captureImagePattern = options.captureImagePattern;
+        this._transport = new BrowserEscalationTransport({ id: this.id, base: this.base });
         this._ajaxHeaders = {
             'User-Agent': UA,
             'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
@@ -196,7 +167,7 @@ export class MadaraConnector implements SourceAdapter {
     }
 
     private async _mergeSearchCovers(items: Array<MadaraAjaxItem & { url: string }>, query: string): Promise<void> {
-        if (items.length === 0 || items.some(item => item.thumbnail) || Date.now() < this._browserUntil) {
+        if (items.length === 0 || items.some(item => item.thumbnail) || this._transport.browserMode) {
             return;
         }
         const rows = await this._searchHtml(query).catch(() => []);
@@ -418,81 +389,9 @@ export class MadaraConnector implements SourceAdapter {
         );
     }
 
-    private async _request(url: string, init: RequestInit, attempt = 0): Promise<MinimalResponse> {
-        // sticky browser mode: a previously proven challenge skips the doomed raw attempt
-        if (Date.now() < this._browserUntil) {
-            return this._browserRequest(url, init);
-        }
-        let response: Response;
-        try {
-            response = await fetch(url, {
-                ...init,
-                redirect: 'follow',
-                signal: AbortSignal.timeout(60000)
-            });
-        } catch (error) {
-            // network/timeout failure -> transient, retry with backoff
-            if (attempt < 2) {
-                await new Promise(resolve => setTimeout(resolve, 2500 * (attempt + 1)));
-                return this._request(url, init, attempt + 1);
-            }
-            throw new SourceError(`${init.method || 'GET'} ${url} failed after retries`, this.id, error);
-        }
-        // proven anti-bot challenge -> escalate to the solved browser session.
-        // A WAF interstitial served with HTTP 200 counts too: it would otherwise
-        // parse as "no chapters found" and the failover misreads it as a content removal
-        let challenged = false;
-        if (response.status === 403 || response.status === 503) {
-            challenged = isAntiBotShell(await response.text().catch(() => ''), response.status);
-        } else if (response.status === 200 && (response.headers.get('content-type') || '').includes('text/html')) {
-            challenged = isChallengeShell(
-                await response
-                    .clone()
-                    .text()
-                    .catch(() => '')
-            );
-        }
-        if (challenged) {
-            if (!browserEnabled()) {
-                throw new SourceError(`anti-bot: ${this.base} requires a browser (Cloudflare); no Chromium available`, this.id);
-            }
-            return this._browserRequest(url, init);
-        }
-        // protection/rate-limit responses -> transient, honor Retry-After
-        if ((response.status === 403 || response.status === 429 || response.status >= 500) && attempt < 2) {
-            await new Promise(resolve => setTimeout(resolve, retryAfterMs(response) ?? 2500 * (attempt + 1)));
-            return this._request(url, init, attempt + 1);
-        }
-        if (!response.ok) {
-            // permanent client errors (404, ...) -> fail fast, no retry
-            throw new SourceError(`${init.method || 'GET'} ${url} returned ${response.status}`, this.id);
-        }
-        return response;
-    }
-
-    /** Same request through the solved browser session (in-page fetch:
-     *  cf_clearance cookies + Chrome's real TLS fingerprint, POST included). */
-    private async _browserRequest(url: string, init: RequestInit): Promise<MinimalResponse> {
-        const response = await browserFetch(this.base, url, toPlainInit(init)).catch((error: unknown) => {
-            const message = errorMessage(error);
-            // keep the classifiable 'anti-bot:' wording from the session layer
-            throw new SourceError(
-                message.startsWith('anti-bot') ? message : `${init.method || 'GET'} ${url} failed in browser session: ${message}`,
-                this.id,
-                error
-            );
-        });
-        if (!response.ok) {
-            throw new SourceError(`${init.method || 'GET'} ${url} returned ${response.status} (via browser)`, this.id);
-        }
-        // sticky browser mode only once the browser path proved itself
-        this._browserUntil = Date.now() + BROWSER_SESSION_MS;
-        return wrapBrowserResponse(response);
-    }
-
     private async _getText(url: string): Promise<string> {
         url = this._pin(url);
-        const response = await this._request(url, {
+        const response = await this._transport.request(url, {
             headers: {
                 'User-Agent': UA,
                 Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
@@ -504,7 +403,7 @@ export class MadaraConnector implements SourceAdapter {
     }
 
     private async _getJson(url: string): Promise<unknown> {
-        const response = await this._request(url, {
+        const response = await this._transport.request(url, {
             headers: { 'User-Agent': UA, Accept: 'application/json', Referer: `${this.base}/` }
         });
         return response
@@ -514,7 +413,7 @@ export class MadaraConnector implements SourceAdapter {
     }
 
     private _post(url: string, body: URLSearchParams): Promise<MinimalResponse> {
-        return this._request(url, {
+        return this._transport.request(url, {
             method: 'POST',
             headers: this._ajaxHeaders,
             body: body.toString()
@@ -527,7 +426,7 @@ export class MadaraConnector implements SourceAdapter {
         const origin = new URL(url).origin;
         // only the site's own host shares the solved session: a foreign image
         // CDN would trigger a pointless 30s solve of a challenge it hasn't got
-        if (Date.now() >= this._browserUntil || origin !== this.base) {
+        if (!this._transport.browserMode || origin !== this.base) {
             throw new Error(NOT_IN_BROWSER_MODE); // caller falls back to raw fetch
         }
         const response = await browserFetchBinary(origin, url);
@@ -538,26 +437,12 @@ export class MadaraConnector implements SourceAdapter {
     }
 
     async checkHealth(): Promise<HealthResult> {
-        const startedAt = Date.now();
         // 1) fail-fast raw probes: the search ajax, then the search page
-        const { result: raw, antibot } = await this._probeRaw(startedAt);
-        if (raw.ok) {
-            this._browserUntil = 0; // the site answers plain HTTP again
-            return { ...raw, via: 'http' };
-        }
-        if (!antibot) {
-            return raw; // dead/5xx/timeout: report as-is
-        }
-        // 2) proven anti-bot challenge -> escalate through the browser
-        if (!browserEnabled()) {
-            return { ...raw, error: 'anti-bot: Cloudflare challenge; no browser backend (needs Chromium + Xvfb - the Docker image has both)' };
-        }
-        try {
-            const first = await this._probeBrowser(startedAt);
-            return first.ok ? first : await this._probeBrowser(startedAt);
-        } catch (error) {
-            return { ok: false, latencyMs: Date.now() - startedAt, error: errorMessage(error) };
-        }
+        return checkHealthWithEscalation(
+            this._transport,
+            startedAt => this._probeRaw(startedAt),
+            startedAt => this._probeBrowser(startedAt)
+        );
     }
 
     private async _probeBrowser(startedAt: number): Promise<HealthResult> {
@@ -578,7 +463,7 @@ export class MadaraConnector implements SourceAdapter {
         const ok = searched || (response.ok && !isAntiBotShell(response.body, response.status));
         if (ok) {
             // warm the sticky browser mode for real traffic
-            this._browserUntil = Date.now() + BROWSER_SESSION_MS;
+            this._transport.markBrowserVerified();
         }
         return {
             ok,

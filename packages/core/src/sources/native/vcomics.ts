@@ -17,7 +17,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { SourceError } from '../types.js';
-import { checkHealthViaProbe, fetchWithRetries, noPagesError, pinToOrigin, siteHeaders } from './http.js';
+import { chapterNumber, checkHealthViaProbe, fetchWithRetries, noPagesError, pinToOrigin, siteHeaders } from './http.js';
 
 const UA = randomUserAgent();
 
@@ -39,6 +39,8 @@ interface VComicsOptions {
     base: string; // e.g. https://hivetoons.org
     tags?: string[];
     language?: string;
+    searchPerPage?: number;
+    searchFallback?: string;
 }
 
 export class VComicsConnector implements SourceAdapter {
@@ -50,6 +52,8 @@ export class VComicsConnector implements SourceAdapter {
 
     protected readonly base: string;
     private readonly language: string;
+    private readonly searchPerPage: number;
+    private readonly searchFallback: string;
 
     constructor(options: VComicsOptions) {
         this.id = options.id;
@@ -58,6 +62,8 @@ export class VComicsConnector implements SourceAdapter {
         this.base = options.base.replace(/\/$/, '');
         this.url = this.base;
         this.language = options.language || 'en';
+        this.searchPerPage = options.searchPerPage ?? 25;
+        this.searchFallback = options.searchFallback ?? '';
     }
 
     async initialize(): Promise<void> {
@@ -65,7 +71,8 @@ export class VComicsConnector implements SourceAdapter {
     }
 
     async searchMangas(query: string): Promise<MangaInfo[]> {
-        const url = `${this.base}/api/query?searchTerm=${encodeURIComponent(query)}&perPage=25`;
+        const needle = query.trim() ? query : this.searchFallback;
+        const url = `${this.base}/api/query?searchTerm=${encodeURIComponent(needle)}&perPage=${this.searchPerPage}`;
         const json = (await this._getJson(url)) as VComicsQueryResponse | null;
         if (!json || !Array.isArray(json.posts)) {
             throw new SourceError(`Unexpected search response from ${this.label}`, this.id);
@@ -124,7 +131,7 @@ export class VComicsConnector implements SourceAdapter {
                 language: this.language
             });
         }
-        return chapters.sort((a, b) => this._chapterNumber(a.url || a.id) - this._chapterNumber(b.url || b.id));
+        return chapters.sort((a, b) => chapterNumber(a.url || a.id) - chapterNumber(b.url || b.id));
     }
 
     /** Full chapter list from the serialized props of the series-page island
@@ -140,7 +147,7 @@ export class VComicsConnector implements SourceAdapter {
                 .filter((chapter): chapter is Record<string, unknown> => !!chapter && typeof chapter === 'object' && !chapter.isLocked)
                 .filter((chapter): chapter is Record<string, unknown> & { slug: string } => typeof chapter.slug === 'string')
                 .map(chapter => {
-                    const number = typeof chapter.number === 'number' ? chapter.number : this._chapterNumber(String(chapter.slug));
+                    const number = typeof chapter.number === 'number' ? chapter.number : chapterNumber(String(chapter.slug));
                     const name = typeof chapter.title === 'string' && chapter.title.trim() ? chapter.title.trim() : '';
                     return {
                         id: new URL(chapter.slug, `${seriesUrl}/`).href,
@@ -150,7 +157,7 @@ export class VComicsConnector implements SourceAdapter {
                     };
                 });
             if (chapters.length > 0) {
-                return chapters.sort((a, b) => this._chapterNumber(a.url || a.id) - this._chapterNumber(b.url || b.id));
+                return chapters.sort((a, b) => chapterNumber(a.url || a.id) - chapterNumber(b.url || b.id));
             }
         }
         return [];
@@ -165,7 +172,10 @@ export class VComicsConnector implements SourceAdapter {
             .replace(/&amp;/g, '&')
             .replace(/&lt;/g, '<')
             .replace(/&gt;/g, '>')
-            .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)));
+            .replace(/&#(\d+);/g, (_, code) => {
+                const codepoint = Number(code);
+                return codepoint <= 0x10ffff ? String.fromCodePoint(codepoint) : _;
+            });
         try {
             const decoded = this._decodeValue(JSON.parse(unescaped));
             return decoded && typeof decoded === 'object' ? (decoded as Record<string, unknown>) : null;
@@ -228,10 +238,5 @@ export class VComicsConnector implements SourceAdapter {
 
     protected async _getJson(url: string): Promise<unknown> {
         return (await this._request(url)).json().catch(() => null);
-    }
-
-    private _chapterNumber(url: string): number {
-        const match = /\/chapter-(\d+(?:\.\d+)?)/.exec(url);
-        return match ? Number.parseFloat(match[1]) : Number.POSITIVE_INFINITY;
     }
 }

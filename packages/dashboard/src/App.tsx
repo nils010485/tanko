@@ -237,13 +237,11 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
 
     return (
         <div className="flex min-h-screen">
-            {/* Backdrop for the mobile navigation */}
             {navOpen && (
                 // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: click-outside backdrop; the navigation also closes with Escape (document listener above)
                 <div className="fixed inset-0 z-30 animate-fade-in bg-black/60 lg:hidden" onClick={() => setNavOpen(false)} />
             )}
 
-            {/* Sidebar */}
             <aside
                 className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-none flex-col border-r border-line bg-canvas transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
             >
@@ -291,7 +289,6 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
                         {t('app.disconnected')}
                     </div>
                 )}
-                {/* Mobile top bar */}
                 <header className="flex items-center gap-3 border-b border-line px-4 py-3 lg:hidden">
                     <button
                         type="button"
@@ -311,7 +308,6 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
                     <span className="ml-auto">{connectionDot}</span>
                 </header>
 
-                {/* Main content */}
                 <main className="min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
                     <div key={tab} className="mx-auto max-w-5xl animate-fade-in">
                         {tab === 'discover' && (
@@ -350,7 +346,9 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
                         {tab === 'import' && <Import onImported={live.refreshLibrary} />}
                         {tab === 'sources' && <Sources sourcesVersion={live.sourcesVersion} />}
                         {tab === 'tasks' && <Tasks schedule={live.schedule} library={live.library} />}
-                        {tab === 'activity' && <Activity logs={live.logs} library={live.library} onOpenSeries={navigateSeries} />}
+                        {tab === 'activity' && (
+                            <Activity logs={live.logs} library={live.library} onOpenSeries={navigateSeries} refreshLibrary={live.refreshLibrary} />
+                        )}
                         {tab === 'settings' && <Settings />}
                     </div>
                 </main>

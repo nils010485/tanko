@@ -34,7 +34,6 @@ export class SqliteCacheStore implements CacheStore {
         clearInterval(this.purgeTimer);
     }
 
-    /** Reads a row and returns it with its expiration timestamp (single parse). */
     async getWithExpiry(key: string): Promise<CacheEntry | undefined> {
         const row = this.db.db.prepare('SELECT value, expires_at FROM cache WHERE key = ?').get(key) as { value: string; expires_at: number } | undefined;
         if (!row) {

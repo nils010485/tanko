@@ -72,6 +72,7 @@ export default function Downloads({
     const [page, setPage] = useState(0);
     const [status, setStatus] = useState('');
     const [query, setQuery] = useState('');
+    const [debouncedQuery, setDebouncedQuery] = useState('');
     const [sourceLabels, setSourceLabels] = useState<Record<string, string>>({});
     const toast = useToast();
     const [menuOpen, setMenuOpen] = useState(false);
@@ -88,7 +89,12 @@ export default function Downloads({
     const load = useCallback(async () => {
         const seq = ++requestSeq.current;
         try {
-            const result = await api.downloads({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, status: status || undefined, q: query || undefined });
+            const result = await api.downloads({
+                limit: PAGE_SIZE,
+                offset: page * PAGE_SIZE,
+                status: status || undefined,
+                q: debouncedQuery || undefined
+            });
             if (requestSeq.current === seq) {
                 setJobs(result.jobs);
                 setTotal(result.total);
@@ -107,10 +113,14 @@ export default function Downloads({
                 setLoaded(true);
             }
         }
-    }, [page, status, query]);
+    }, [page, status, debouncedQuery]);
 
     useEffect(() => {
-        setLoaded(false);
+        const timer = setTimeout(() => setDebouncedQuery(query), 300);
+        return () => clearTimeout(timer);
+    }, [query]);
+
+    useEffect(() => {
         load();
     }, [load]);
 

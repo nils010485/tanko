@@ -3,7 +3,7 @@
  * timeouts and the overall deadline (sources skipped, never dropped).
  */
 import type { MangaInfo, SourceAdapter } from '@tanko/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { GlobalSearchService, type GlobalSearchTarget } from '../src/sources/global-search.js';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -159,6 +159,53 @@ describe('GlobalSearchService', () => {
         const { jobId } = await service.start('x');
         await waitForDone(service, jobId);
         expect(service.cancel(jobId)).toBe(false);
+    });
+});
+
+describe('GlobalSearchService bounds', () => {
+    it('rejects a query over 200 characters with a 400 error', async () => {
+        const service = makeService([fakeAdapter('a', async () => [])], [{ id: 'a', label: 'A', kind: 'legacy' }]);
+        await expect(service.start('x'.repeat(201))).rejects.toMatchObject({ statusCode: 400 });
+        const accepted = await service.start('x'.repeat(200));
+        await waitForDone(service, accepted.jobId);
+    });
+
+    it('caps concurrently running jobs at 2 and frees a slot when one finishes', async () => {
+        const targets = [{ id: 'slow', label: 'Slow', kind: 'legacy' as const }];
+        const service = makeService(
+            [
+                fakeAdapter('slow', async () => {
+                    await sleep(80);
+                    return [];
+                })
+            ],
+            targets
+        );
+        const first = await service.start('a');
+        const second = await service.start('b');
+        await expect(service.start('c')).rejects.toMatchObject({ statusCode: 400 });
+        await waitForDone(service, first.jobId);
+        await waitForDone(service, second.jobId);
+        const third = await service.start('c');
+        const status = await waitForDone(service, third.jobId);
+        expect(status.done).toBe(true);
+    });
+
+    it('purges finished jobs after the retention window', async () => {
+        const service = makeService([fakeAdapter('a', async () => [])], [{ id: 'a', label: 'A', kind: 'legacy' }], { jobRetentionMs: 20 });
+        const { jobId } = await service.start('x');
+        await waitForDone(service, jobId);
+        await vi.waitFor(() => expect(service.get(jobId)).toBeUndefined(), { timeout: 2000 });
+    });
+
+    it('logs a background job failure instead of leaving a rejected promise unhandled', async () => {
+        const service = makeService([fakeAdapter('a', async () => [])], [{ id: 'a', label: 'A', kind: 'legacy' }]);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        (service as unknown as { _run: () => Promise<void> })._run = () => Promise.reject(new Error('boom'));
+        const { jobId } = await service.start('x');
+        await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[global-search] job failed:', 'boom'));
+        expect(service.get(jobId)?.done).toBe(true);
+        warn.mockRestore();
     });
 });
 

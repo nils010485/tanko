@@ -12,6 +12,17 @@ export const SQL_INSERT_NEW_CHAPTER = `INSERT OR IGNORE INTO library_chapters (e
 export const SQL_INSERT_CHAPTER_FULL = `INSERT OR IGNORE INTO library_chapters (entry_id, chapter_id, title, language, status, path, discovered_at, downloaded_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
 
+/** SQL predicate on a download_jobs alias: the entry is tracked from the
+ *  job's source and still monitored (neither hidden nor paused). */
+export function jobEntryActiveSql(job = 'download_jobs'): string {
+    return `EXISTS(SELECT 1 FROM library l WHERE l.id = ${job}.entry_id AND l.source_id = ${job}.source_id AND l.hidden = 0 AND l.paused = 0)`;
+}
+
+/** SQL predicate on a download_jobs alias: the job's chapter is not 'lost'. */
+export function jobChapterNotLostSql(job = 'download_jobs'): string {
+    return `NOT EXISTS(SELECT 1 FROM library_chapters lc WHERE lc.entry_id = ${job}.entry_id AND lc.chapter_id = ${job}.chapter_id AND lc.status = 'lost')`;
+}
+
 export interface EntryRow {
     id: number;
     source_id: string;

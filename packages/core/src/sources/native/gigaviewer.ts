@@ -94,7 +94,7 @@ export class GigaViewerConnector implements SourceAdapter {
         if (!atomHref) {
             throw new SourceError(`Flux Atom introuvable pour "${manga.title}" sur ${this.label}`, this.id);
         }
-        const atomUrl = new URL(atomHref, this.base);
+        const atomUrl = new URL(pinToOrigin(atomHref, this.base, { id: this.id }));
         atomUrl.search = '';
         atomUrl.searchParams.set('free_only', '0');
         const feed = parseDocument(await this._getText(atomUrl.href));

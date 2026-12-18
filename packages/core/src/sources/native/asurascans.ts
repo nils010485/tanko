@@ -17,7 +17,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { SourceError } from '../types.js';
-import { checkHealthViaProbe, fetchWithRetries, noPagesError, pinToOrigin, siteHeaders } from './http.js';
+import { chapterNumber, checkHealthViaProbe, fetchWithRetries, noPagesError, pinToOrigin, siteHeaders } from './http.js';
 
 const UA = randomUserAgent();
 
@@ -108,7 +108,7 @@ export class AsuraScansConnector implements SourceAdapter {
         }
 
         // the page lists newest first -> order chronologically by chapter number
-        chapters.sort((a, b) => this._chapterNumber(a.url || a.id) - this._chapterNumber(b.url || b.id) || a.title.localeCompare(b.title));
+        chapters.sort((a, b) => chapterNumber(a.url || a.id) - chapterNumber(b.url || b.id) || a.title.localeCompare(b.title));
         if (chapters.length === 0) {
             throw new SourceError(`No chapters found for "${manga.title}" on ${this.label}`, this.id);
         }
@@ -160,10 +160,5 @@ export class AsuraScansConnector implements SourceAdapter {
 
     private async _getJson(url: string): Promise<unknown> {
         return (await this._request(url)).json().catch(() => null);
-    }
-
-    private _chapterNumber(url: string): number {
-        const match = /\/chapter\/(\d+(?:\.\d+)?)/.exec(url);
-        return match ? Number.parseFloat(match[1]) : Number.POSITIVE_INFINITY;
     }
 }

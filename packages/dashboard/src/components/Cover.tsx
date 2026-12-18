@@ -10,7 +10,7 @@ function proxiedImage(url: string, sourceId?: string): string {
     return `/api/image?url=${encodeURIComponent(url)}${sourceId ? `&sourceId=${encodeURIComponent(sourceId)}` : ''}`;
 }
 
-export interface CoverProps {
+interface CoverProps {
     title: string;
     thumbnail?: string;
     sourceId?: string;

@@ -9,7 +9,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { SourceError } from '../types.js';
-import { absoluteUrl, checkHealthViaProbe, fetchNativeText, noPagesError, pinToOrigin } from './http.js';
+import { absoluteUrl, checkHealthViaProbe, fetchNativeText, fetchWithTimeout, noPagesError, pinToOrigin } from './http.js';
 
 /** Catalog pages scanned by the search fallback (empty search + local filter). */
 const FALLBACK_PAGES = 5;
@@ -78,7 +78,7 @@ export class NatsuOneConnector implements SourceAdapter {
     }
 
     private async _getJson<T>(url: string): Promise<T> {
-        const response = await fetch(url, {
+        const response = await fetchWithTimeout(url, {
             headers: { 'user-agent': randomUserAgent(), accept: 'application/json' },
             redirect: 'follow'
         }).catch(() => undefined);

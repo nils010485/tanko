@@ -5,7 +5,9 @@
  *  - spawned as a dedicated child process (TANKO_EVAL_CHILD=1): the parent
  *    proxies every sandbox fetch over IPC, so page scripts never touch the
  *    session, the cookie jar or the host network stack directly;
- *  - imported as a fallback when the child cannot be spawned.
+ *  - imported in-process only when TANKO_EVAL_INPROCESS=1 is explicitly
+ *    opted in (connector workers / tests): the parent otherwise fails
+ *    closed when the sandbox child cannot boot.
  *
  * Containment layers (why this is not just `vm`):
  *  1. No ECMAScript intrinsics of the HOST realm are passed into the vm

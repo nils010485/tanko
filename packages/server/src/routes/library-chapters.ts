@@ -1,8 +1,3 @@
-/**
- * Library routes - chapters: chapter listing, per-entry checks, ad-hoc
- * enqueueing (download-new), change history and file rollback. Extracted
- * from routes/library.ts, which registers the whole library API.
- */
 import type { FastifyInstance } from 'fastify';
 import type { LibraryRouteDeps } from './library.js';
 import { requireEntry } from './library-entries.js';

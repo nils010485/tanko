@@ -3,7 +3,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { errorMessage, SourceError } from '../types.js';
-import { absoluteUrl, checkHealthViaProbe, fetchJson, fetchNativeText, noPagesError, pinToOrigin } from './http.js';
+import { absoluteUrl, checkHealthViaProbe, fetchJson, fetchNativeText, fetchWithTimeout, noPagesError, pinToOrigin } from './http.js';
 
 const MAX_CHAPTER_PAGES = 1000;
 const READER_KEY = Buffer.from([
@@ -189,7 +189,7 @@ export class CoffeeMangaConnector implements SourceAdapter {
         const hostname = new URL(endpoint).hostname;
         let response: Response;
         try {
-            response = await fetch(endpoint, {
+            response = await fetchWithTimeout(endpoint, {
                 headers: {
                     'user-agent': randomUserAgent(),
                     accept: 'application/json',

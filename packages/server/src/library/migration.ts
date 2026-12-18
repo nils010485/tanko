@@ -54,7 +54,8 @@ export async function migrateEntry(ctx: StoreContext, entryId: number, target: M
     try {
         result = await rebuildChapters(ctx, entryId, target, source, downloaded, disk);
     } catch (error) {
-        // the migration never happened: don't leave a phantom undo behind
+        // the rebuild is atomic: a failed migration destroyed nothing, so the
+        // phantom undo goes away
         if (snapshotId !== undefined) {
             ctx.db.db.prepare('DELETE FROM entry_snapshots WHERE id = ?').run(snapshotId);
         }
@@ -98,15 +99,14 @@ export function resumeDownloadsAfterMigration(ctx: StoreContext, entryId: number
         })
     );
     let queued = 0;
+    // the old source's failures are spent whatever the chapter titles look
+    // like: a bulk "retry failed" must never resurrect the dead source
+    ctx.db.db.prepare("DELETE FROM download_jobs WHERE entry_id = ? AND status = 'failed'").run(entryId);
     if (numbers.size > 0) {
         const failed = ctx.q.all<ChapterRow>('SELECT * FROM library_chapters WHERE entry_id = ?', entryId).filter(chapter => {
             const number = parseChapterNumber(chapter.title);
             return chapter.status !== 'downloaded' && number !== null && numbers.has(number);
         });
-        // the consumed failures are purged before enqueuing, so a bulk "retry
-        // failed" cannot resurrect the dead source AND the fresh jobs are not
-        // caught by the DELETE themselves
-        ctx.db.db.prepare("DELETE FROM download_jobs WHERE entry_id = ? AND status = 'failed'").run(entryId);
         queued += enqueueSelected(entry, failed, queue, () =>
             markChaptersQueued(
                 ctx,
@@ -179,50 +179,54 @@ async function rebuildChapters(
     // and disk checks keep using it under the new source's title
     const entryDirectory = ctx.q.get<{ directory: string | null }>('SELECT directory FROM library WHERE id = ?', entryId)?.directory ?? null;
 
-    ctx.db.db.prepare('DELETE FROM library_chapters WHERE entry_id = ?').run(entryId);
-    ctx.db.db
-        .prepare(
-            `UPDATE library SET source_id = ?, source_label = ?, manga_id = ?, title = ?, url = ?,
-                migration_suggestion = NULL, migration_dismissed = NULL, check_failures = 0, last_checked_at = ?,
-                staleness_misses = 0, staleness_next_probe_at = NULL WHERE id = ?`
-        )
-        .run(target.sourceId, source.label, target.mangaId, target.mangaTitle, target.url || null, now, entryId);
+    return ctx.db.transaction(() => {
+        ctx.db.db.prepare('DELETE FROM library_chapters WHERE entry_id = ?').run(entryId);
+        ctx.db.db
+            .prepare(
+                `UPDATE library SET source_id = ?, source_label = ?, manga_id = ?, title = ?, url = ?,
+                    migration_suggestion = NULL, migration_dismissed = NULL, check_failures = 0, last_checked_at = ?,
+                    staleness_misses = 0, staleness_next_probe_at = NULL WHERE id = ?`
+            )
+            .run(target.sourceId, source.label, target.mangaId, target.mangaTitle, target.url || null, now, entryId);
 
-    const insert = ctx.db.db.prepare(SQL_INSERT_CHAPTER_FULL);
-    let kept = 0;
-    let total = 0;
-    const listedNumbers = new Set<number>();
-    for (const chapter of chapters) {
-        if (!chapterAllowed(chapter.language, preferred)) {
-            continue;
+        const insert = ctx.db.db.prepare(SQL_INSERT_CHAPTER_FULL);
+        let kept = 0;
+        let total = 0;
+        const listedNumbers = new Set<number>();
+        for (const chapter of chapters) {
+            if (!chapterAllowed(chapter.language, preferred)) {
+                continue;
+            }
+            total++;
+            const number = parseChapterNumber(chapter.title);
+            if (number !== null) {
+                listedNumbers.add(number);
+            }
+            const fromDb = number !== null ? downloadedByNumber.get(number) : undefined;
+            const fromDisk = number !== null ? diskByNumber.get(number) : undefined;
+            if (fromDb) {
+                insert.run(entryId, chapter.id, chapter.title, chapter.language || null, 'downloaded', fromDb.path, now, fromDb.downloaded_at);
+                kept++;
+            } else if (fromDisk) {
+                insert.run(entryId, chapter.id, chapter.title, chapter.language || null, 'downloaded', fromDisk, now, now);
+                kept++;
+            } else {
+                const status = isDownloaded(ctx, source.label, target.mangaTitle, chapter.title, { id: entryId, directory: entryDirectory })
+                    ? 'downloaded'
+                    : 'new';
+                insert.run(entryId, chapter.id, chapter.title, chapter.language || null, status, null, now, null);
+            }
         }
-        total++;
-        const number = parseChapterNumber(chapter.title);
-        if (number !== null) {
-            listedNumbers.add(number);
+        // files with no counterpart on the new source stay visible as
+        // local-only rows - the disk is the truth, not the chapter list
+        for (const [number, localPath] of diskByNumber) {
+            if (!listedNumbers.has(number)) {
+                insert.run(entryId, `local:${number}`, path.basename(localPath).replace(/\.cbz$/i, ''), null, 'downloaded', localPath, now, now);
+                kept++;
+            }
         }
-        const fromDb = number !== null ? downloadedByNumber.get(number) : undefined;
-        const fromDisk = number !== null ? diskByNumber.get(number) : undefined;
-        if (fromDb) {
-            insert.run(entryId, chapter.id, chapter.title, chapter.language || null, 'downloaded', fromDb.path, now, fromDb.downloaded_at);
-            kept++;
-        } else if (fromDisk) {
-            insert.run(entryId, chapter.id, chapter.title, chapter.language || null, 'downloaded', fromDisk, now, now);
-            kept++;
-        } else {
-            const status = isDownloaded(ctx, source.label, target.mangaTitle, chapter.title, { id: entryId, directory: entryDirectory }) ? 'downloaded' : 'new';
-            insert.run(entryId, chapter.id, chapter.title, chapter.language || null, status, null, now, null);
-        }
-    }
-    // files with no counterpart on the new source stay visible as
-    // local-only rows - the disk is the truth, not the chapter list
-    for (const [number, localPath] of diskByNumber) {
-        if (!listedNumbers.has(number)) {
-            insert.run(entryId, `local:${number}`, path.basename(localPath).replace(/\.cbz$/i, ''), null, 'downloaded', localPath, now, now);
-            kept++;
-        }
-    }
-    return { kept, total };
+        return { kept, total };
+    });
 }
 
 /** Undo the latest source migration (restores entry fields + chapter rows). */

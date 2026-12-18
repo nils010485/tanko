@@ -1,7 +1,3 @@
-/**
- * Cover cache routes: serve the cached WebP covers, expose the regeneration
- * status and trigger a full rebuild (maintenance button in the dashboard).
- */
 import type { FastifyInstance } from 'fastify';
 import type { CoverService } from '../library/covers.js';
 

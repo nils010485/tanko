@@ -33,6 +33,7 @@ import { api } from '../lib/api.js';
 import { chapterDownloadable, enqueueEntryChapters, toQueueChapters } from '../lib/chapters.js';
 import { createEntryActions } from '../lib/entry-actions.js';
 import { useEscapeKey } from '../lib/hooks.js';
+import { safeStorage } from '../lib/storage.js';
 
 interface PreviewState {
     title: string;
@@ -48,7 +49,7 @@ const INCOMPLETE_BADGE_CHAPTERS = 10;
 /** Chapter-list order, persisted across sessions ('asc' keeps the source order). */
 const CHAPTERS_SORT_KEY = 'tanko.series.chaptersSort';
 type ChapterSort = 'asc' | 'desc';
-const readChapterSort = (): ChapterSort => (localStorage.getItem(CHAPTERS_SORT_KEY) === 'desc' ? 'desc' : 'asc');
+const readChapterSort = (): ChapterSort => (safeStorage.get(CHAPTERS_SORT_KEY) === 'desc' ? 'desc' : 'asc');
 
 interface RecoveryBannerProps {
     /** Failed chapters whose fast retry ladder still runs. */
@@ -134,7 +135,7 @@ export default function Series({
     };
 
     useEffect(() => {
-        localStorage.setItem(CHAPTERS_SORT_KEY, chapterSort);
+        safeStorage.set(CHAPTERS_SORT_KEY, chapterSort);
     }, [chapterSort]);
 
     // filtered + reordered view of the chapter list (search box + sort toggle)
@@ -357,14 +358,7 @@ export default function Series({
             await loadChapters();
         }
     };
-    const toggleFollow = async (value: boolean) => {
-        try {
-            await api.setAutoDownload(entryId, value);
-            await refreshLibrary();
-        } catch (error) {
-            toast.error((error as Error).message);
-        }
-    };
+    const toggleFollow = (value: boolean) => actions.toggleFollow(entryTarget(), value);
 
     const togglePaused = async () => {
         if (await actions.togglePaused({ ...entryTarget(), paused: entry?.paused ?? false })) {

@@ -167,4 +167,25 @@ describe('removeEntry with a shared folder (disk: true)', () => {
         expect(result.deletedPath).toBeUndefined();
         expect(fs.existsSync(file)).toBe(true); // confinement holds per file
     });
+
+    it('treats a folder another entry owns under another spelling as shared', () => {
+        const a = insertTitled('Tapas Series', 'tapas-a');
+        const b = insertTitled('tapas series', 'tapas-b');
+        const folderA = path.join(tmpDir, 'downloads', 'Tapas', 'Foo');
+        const folderB = path.join(tmpDir, 'downloads', 'Tapas', 'foo');
+        fs.mkdirSync(folderA, { recursive: true });
+        fs.mkdirSync(folderB, { recursive: true });
+        const fileA = path.join(folderA, 'Chapter 1.cbz');
+        const fileB = path.join(folderB, 'Chapter 1.cbz');
+        fs.writeFileSync(fileA, 'x');
+        fs.writeFileSync(fileB, 'x');
+        claimFile(a, 'c1', fileA);
+        claimFile(b, 'c1', fileB);
+
+        const result = store.removeEntry(a, { disk: true });
+        expect(result.ok).toBe(true);
+        expect(result.deletedPath).toBeUndefined(); // the folder is shared
+        expect(fs.existsSync(folderA)).toBe(true);
+        expect(fs.existsSync(fileB)).toBe(true);
+    });
 });

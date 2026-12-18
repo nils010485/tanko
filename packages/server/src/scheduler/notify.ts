@@ -4,35 +4,36 @@
  */
 import { type NotificationSettings, notificationEnabled, sendNotification } from '../library/notify.js';
 
-/** Log message for a failover outcome. */
-export function failoverMessage(title: string, outcome: 'migrated' | 'suggested' | 'none'): string {
-    switch (outcome) {
-        case 'migrated':
-            return `"${title}" migré automatiquement vers une autre source`;
-        case 'suggested':
-            return `"${title}" : migration de source suggérée (à confirmer)`;
-        default:
-            return `"${title}" : aucune source de rechange trouvée`;
+type FailoverOutcome = 'migrated' | 'suggested' | 'none';
+
+const OUTCOME_TEXT: Record<FailoverOutcome, { message: string; detail: string; download: string }> = {
+    migrated: {
+        message: 'migré automatiquement vers une autre source',
+        detail: 'migré vers une nouvelle source',
+        download: 'migré vers une autre source, reprise du téléchargement'
+    },
+    suggested: {
+        message: 'migration de source suggérée (à confirmer)',
+        detail: 'migration suggérée (à confirmer)',
+        download: 'migration de source suggérée (à confirmer)'
+    },
+    none: {
+        message: 'aucune source de rechange trouvée',
+        detail: 'aucune source de rechange',
+        download: 'aucune source de rechange trouvée'
     }
+};
+
+export function failoverMessage(title: string, outcome: FailoverOutcome): string {
+    return `"${title}"${outcome === 'migrated' ? ' ' : ' : '}${OUTCOME_TEXT[outcome].message}`;
 }
 
-export function failoverDetail(outcome: 'migrated' | 'suggested' | 'none'): string {
-    return outcome === 'migrated'
-        ? 'migré vers une nouvelle source'
-        : outcome === 'suggested'
-          ? 'migration suggérée (à confirmer)'
-          : 'aucune source de rechange';
+export function failoverDetail(outcome: FailoverOutcome): string {
+    return OUTCOME_TEXT[outcome].detail;
 }
 
-export function failoverDownloadMessage(title: string, failures: number, outcome: 'migrated' | 'suggested' | 'none'): string {
-    switch (outcome) {
-        case 'migrated':
-            return `"${title}" : ${failures} téléchargements en échec - migré vers une autre source, reprise du téléchargement`;
-        case 'suggested':
-            return `"${title}" : ${failures} téléchargements en échec - migration de source suggérée (à confirmer)`;
-        default:
-            return `"${title}" : ${failures} téléchargements en échec - aucune source de rechange trouvée`;
-    }
+export function failoverDownloadMessage(title: string, failures: number, outcome: FailoverOutcome): string {
+    return `"${title}" : ${failures} téléchargements en échec - ${OUTCOME_TEXT[outcome].download}`;
 }
 
 /** Send the new-chapters webhook notification. */

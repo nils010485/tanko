@@ -4,15 +4,46 @@ import type { TFunction } from '../i18n/index.js';
 import { api } from './api.js';
 import { enqueueEntryChapters, rematchOutcomeKey } from './chapters.js';
 
-export type EntryRef = Pick<LibraryEntryDto, 'id' | 'title'>;
+type EntryRef = Pick<LibraryEntryDto, 'id' | 'title'>;
 
-export interface EntryActionsDeps {
+interface EntryActionsDeps {
     t: TFunction;
     toast: ToastApi;
     refreshLibrary: () => Promise<void>;
     setBusy: (key: string, value: boolean) => void;
     reloadChapters: (entryId: number) => Promise<void>;
     notifyDownloadNew?: (queued: number) => void;
+}
+
+export async function confirmMigrationSuggestion(
+    deps: Pick<EntryActionsDeps, 't' | 'toast' | 'refreshLibrary'>,
+    entry: EntryRef,
+    apply: boolean,
+    options: {
+        silent?: boolean;
+        refresh?: boolean;
+        dismissKey?: 'library.migrationDismissed' | 'activity.suggestionDismissed';
+    } = {}
+): Promise<boolean> {
+    try {
+        const result = await api.confirmRematch(entry.id, apply);
+        if (!options.silent) {
+            if (apply) {
+                deps.toast.success(deps.t('library.migratedKept', { title: entry.title, kept: result.kept ?? 0, total: result.total ?? 0 }));
+            } else if (options.dismissKey === 'library.migrationDismissed') {
+                deps.toast.info(deps.t('library.migrationDismissed', { title: entry.title }));
+            } else if (options.dismissKey === 'activity.suggestionDismissed') {
+                deps.toast.info(deps.t('activity.suggestionDismissed'));
+            }
+        }
+        if (options.refresh !== false) {
+            await deps.refreshLibrary();
+        }
+        return true;
+    } catch (error) {
+        deps.toast.error((error as Error).message);
+        return false;
+    }
 }
 
 export function createEntryActions(deps: EntryActionsDeps) {
@@ -61,12 +92,11 @@ export function createEntryActions(deps: EntryActionsDeps) {
                 await deps.refreshLibrary();
             }),
 
-        confirmMigration: (entry: EntryRef, apply: boolean) =>
+        confirmMigration: (entry: EntryRef, apply: boolean) => confirmMigrationSuggestion(deps, entry, apply),
+
+        toggleFollow: (entry: EntryRef, value: boolean) =>
             run(undefined, async () => {
-                const result = await api.confirmRematch(entry.id, apply);
-                if (apply) {
-                    deps.toast.success(deps.t('library.migratedKept', { title: entry.title, kept: result.kept ?? 0, total: result.total ?? 0 }));
-                }
+                await api.setAutoDownload(entry.id, value);
                 await deps.refreshLibrary();
             }),
 

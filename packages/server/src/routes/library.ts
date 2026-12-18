@@ -1,9 +1,3 @@
-/**
- * Library API: facade that registers the focused route modules -
- * library-entries.ts (entry CRUD, aliases, bulk), library-chapters.ts
- * (chapters, checks, enqueue, rollback) and library-migrations.ts
- * (migrations, rematches, suggestions) - plus the scheduler routes.
- */
 import type { LibraryEntryDto } from '@tanko/shared';
 import type { FastifyInstance } from 'fastify';
 import { JobRunner } from '../activity/jobs.js';

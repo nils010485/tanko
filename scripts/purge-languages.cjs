@@ -11,7 +11,7 @@
  *
  * Usage (server STOPPED), from the docker-compose folder:
  *   1. put this file in ./data/ next to docker-compose.yml (bind-mounted at /data)
- *   2. cp data/hakuneko.db data/hakuneko.db.bak   (safety net)
+ *   2. cp data/tanko.db data/tanko.db.bak   (safety net)
  *   3. docker compose stop tanko
  *   4. docker compose run --rm --no-deps tanko node /data/purge-languages.cjs
  *   5. docker compose start tanko
@@ -22,7 +22,7 @@
 const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
 
-const KEEP_LANG = 'en'; // e.g. 'en,fr'
+const KEEP_LANG = process.env.KEEP_LANG ?? 'en'; // e.g. 'en,fr'
 const DB_FILE = '/data/tanko.db';
 
 const keep = new Set(

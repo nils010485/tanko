@@ -1,17 +1,8 @@
-/**
- * First-chapter cover cache: when the user opts in, the first page of the
- * earliest downloaded chapter of each series is converted to a small WebP and
- * stored in SQLite, so the library grid renders instantly from local data
- * instead of remote thumbnails. Purely local: chapters registered in the
- * database are used first, and entries without any (e.g. import whose
- * source-based sync failed) fall back to a direct scan of their series
- * folder on disk.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import JSZip from 'jszip';
 import sharp from 'sharp';
-import type { JobRunner } from '../activity/jobs.js';
+import type { JobHandle, JobRunner } from '../activity/jobs.js';
 import type { Database } from '../db.js';
 import { listChapterEntries } from '../downloader/paths.js';
 import { parseChapterNumber } from '../import/scanner.js';
@@ -118,16 +109,18 @@ export class CoverService {
     private async run(): Promise<void> {
         this.running = true;
         const generation = this.generation;
-        const entries = this.opts.db.db.prepare('SELECT id, title FROM library').all() as Array<{ id: number; title: string }>;
-        this.counters = { total: entries.length, done: 0, failed: 0, skipped: 0 };
-        // Activity job: progress is the settled count, hits the covers actually generated.
-        // Cancelling bumps the generation, which aborts the loop below.
-        const handle = this.opts.jobs?.begin('covers.regenerate', 'Régénération des couvertures', entries.length, {
-            onCancel: () => this.abort()
-        });
-        this.log(`regenerating cover cache for ${entries.length} series`, 'info', 'scan.covers.started', { total: entries.length });
         let cancelled = false;
+        let handle: JobHandle | null = null;
         try {
+            const entries = this.opts.db.db.prepare('SELECT id, title FROM library').all() as Array<{ id: number; title: string }>;
+            this.counters = { total: entries.length, done: 0, failed: 0, skipped: 0 };
+            // Activity job: progress is the settled count, hits the covers actually generated.
+            // Cancelling bumps the generation, which aborts the loop below.
+            handle =
+                this.opts.jobs?.begin('covers.regenerate', 'Régénération des couvertures', entries.length, {
+                    onCancel: () => this.abort()
+                }) ?? null;
+            this.log(`regenerating cover cache for ${entries.length} series`, 'info', 'scan.covers.started', { total: entries.length });
             for (const entry of entries) {
                 if (generation !== this.generation) {
                     cancelled = true; // the cache was cleared (or the job cancelled): stop
@@ -259,7 +252,15 @@ export class CoverService {
             if (!first) {
                 return null;
             }
-            return zip.files[first]?.async('nodebuffer');
+            const entry = zip.files[first];
+            if (!entry) {
+                return null;
+            }
+            const declaredSize = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
+            if (typeof declaredSize === 'number' && declaredSize > MAX_SOURCE_BYTES) {
+                return null;
+            }
+            return entry.async('nodebuffer');
         }
         if (stat.isDirectory()) {
             const files = fs

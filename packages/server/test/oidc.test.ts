@@ -6,7 +6,7 @@ import { TOKEN_HEADER } from '@tanko/shared';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OidcAuthService, SESSION_COOKIE } from '../src/auth/oidc.js';
-import type { OidcConfig } from '../src/config.js';
+import { loadConfig, type OidcConfig } from '../src/config.js';
 import { Database } from '../src/db.js';
 import { registerHealthRoutes } from '../src/routes/health.js';
 import { apiToken, registerTokenGuard } from '../src/util/token-guard.js';
@@ -105,7 +105,7 @@ async function buildApp(overrides: Partial<OidcConfig> = {}, mockFetch?: typeof 
         ...overrides
     };
     const auth = new OidcAuthService({ config, db: database, fetchImpl: mockFetch });
-    registerTokenGuard(app, auth);
+    registerTokenGuard(app, auth, { publicUrl: config.publicUrl });
     registerHealthRoutes(app);
     await auth.registerRoutes(app);
     app.get('/api/library', async () => ({ entries: [] }));
@@ -154,7 +154,7 @@ describe('OIDC optional SSO', () => {
             createMockFetch(() => ({ name: 'Alice', email: 'alice@example.com' }))
         );
         try {
-            const login = await app.inject({ method: 'GET', url: '/auth/login?returnTo=//evil.example.com', headers: { host: 'tanko.local' } });
+            const login = await app.inject({ method: 'GET', url: '/auth/login?returnTo=//evil.example.com', headers: { host: 'localhost' } });
             expect(login.statusCode).toBe(302);
             const redirectUrl = new URL(login.headers.location as string);
             expect(redirectUrl.origin + redirectUrl.pathname).toBe(`${ISSUER}/authorize`);
@@ -167,7 +167,7 @@ describe('OIDC optional SSO', () => {
             const cb = await app.inject({
                 method: 'GET',
                 url: `/auth/callback?code=${encodeURIComponent(`${nonce}:${challenge}`)}&state=${encodeURIComponent(state)}`,
-                headers: { host: 'tanko.local', cookie: txCookie }
+                headers: { host: 'localhost', cookie: txCookie }
             });
             expect(cb.statusCode).toBe(302);
             // open-redirect attempt sanitized to '/'
@@ -199,7 +199,7 @@ describe('OIDC optional SSO', () => {
             const logout = await app.inject({
                 method: 'POST',
                 url: '/api/auth/logout',
-                headers: { cookie: sessionCookie, [TOKEN_HEADER]: apiToken, host: 'tanko.local' }
+                headers: { cookie: sessionCookie, [TOKEN_HEADER]: apiToken, host: 'localhost' }
             });
             expect(logout.statusCode).toBe(200);
             expect(logout.json().logoutUrl).toContain(`${ISSUER}/end-session`);
@@ -215,7 +215,7 @@ describe('OIDC optional SSO', () => {
             createMockFetch(() => ({ name: 'Alice' }))
         );
         try {
-            const login = await app.inject({ method: 'GET', url: '/auth/login', headers: { host: 'tanko.local' } });
+            const login = await app.inject({ method: 'GET', url: '/auth/login', headers: { host: 'localhost' } });
             const redirectUrl = new URL(login.headers.location as string);
             const state = redirectUrl.searchParams.get('state')!;
             const nonce = redirectUrl.searchParams.get('nonce')!;
@@ -254,7 +254,7 @@ describe('OIDC optional SSO', () => {
         }) as typeof fetch;
         const { app: app2 } = await buildApp({}, algNoneFetch);
         try {
-            const login = await app2.inject({ method: 'GET', url: '/auth/login', headers: { host: 'tanko.local' } });
+            const login = await app2.inject({ method: 'GET', url: '/auth/login', headers: { host: 'localhost' } });
             const state = new URL(login.headers.location as string).searchParams.get('state')!;
             const txCookie = cookiePair(login.headers['set-cookie'], 'tanko_oidc_tx')!;
             const cb = await app2.inject({
@@ -272,7 +272,7 @@ describe('OIDC optional SSO', () => {
         const denyFetch = createMockFetch(() => ({ name: 'Bob', groups: ['other'] }));
         const { app: denyApp } = await buildApp({ allowedGroups: ['tanko'] }, denyFetch);
         try {
-            const login = await denyApp.inject({ method: 'GET', url: '/auth/login', headers: { host: 'tanko.local' } });
+            const login = await denyApp.inject({ method: 'GET', url: '/auth/login', headers: { host: 'localhost' } });
             const redirectUrl = new URL(login.headers.location as string);
             const state = redirectUrl.searchParams.get('state')!;
             const nonce = redirectUrl.searchParams.get('nonce')!;
@@ -292,7 +292,7 @@ describe('OIDC optional SSO', () => {
         const allowFetch = createMockFetch(() => ({ name: 'Bob' }), { sub: 'user-123', groups: ['tanko'] });
         const { app: allowApp } = await buildApp({ allowedGroups: ['tanko'] }, allowFetch);
         try {
-            const login = await allowApp.inject({ method: 'GET', url: '/auth/login', headers: { host: 'tanko.local' } });
+            const login = await allowApp.inject({ method: 'GET', url: '/auth/login', headers: { host: 'localhost' } });
             const redirectUrl = new URL(login.headers.location as string);
             const state = redirectUrl.searchParams.get('state')!;
             const nonce = redirectUrl.searchParams.get('nonce')!;
@@ -307,6 +307,132 @@ describe('OIDC optional SSO', () => {
             expect(cookiePair(cb.headers['set-cookie'], SESSION_COOKIE)).toBeDefined();
         } finally {
             await allowApp.close();
+        }
+    });
+
+    it('rejects control characters in returnTo and ignores forged forwarded headers', async () => {
+        const { app } = await buildApp(
+            { publicUrl: 'https://public.example' },
+            createMockFetch(() => ({ name: 'Alice' }))
+        );
+        try {
+            const login = await app.inject({
+                method: 'GET',
+                url: '/auth/login?returnTo=/%09/evil.com',
+                headers: { host: 'public.example', 'x-forwarded-host': 'evil.example', 'x-forwarded-proto': 'http' }
+            });
+            expect(login.statusCode).toBe(302);
+            const redirectUrl = new URL(login.headers.location as string);
+            expect(redirectUrl.searchParams.get('redirect_uri')).toBe('https://public.example/auth/callback');
+            const state = redirectUrl.searchParams.get('state')!;
+            const nonce = redirectUrl.searchParams.get('nonce')!;
+            const challenge = redirectUrl.searchParams.get('code_challenge')!;
+            const txCookie = cookiePair(login.headers['set-cookie'], 'tanko_oidc_tx')!;
+
+            const cb = await app.inject({
+                method: 'GET',
+                url: `/auth/callback?code=${encodeURIComponent(`${nonce}:${challenge}`)}&state=${encodeURIComponent(state)}`,
+                headers: { host: 'public.example', cookie: txCookie }
+            });
+            expect(cb.headers.location).toBe('/');
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('ignores userinfo claims from a different subject', async () => {
+        const { app, auth } = await buildApp(
+            {},
+            createMockFetch(() => ({ name: 'Alice', preferred_username: 'alice' }), {
+                sub: 'attacker',
+                name: 'Mallory',
+                groups: ['tanko'],
+                email: 'mallory@example.com'
+            })
+        );
+        try {
+            const login = await app.inject({ method: 'GET', url: '/auth/login' });
+            const redirectUrl = new URL(login.headers.location as string);
+            const state = redirectUrl.searchParams.get('state')!;
+            const nonce = redirectUrl.searchParams.get('nonce')!;
+            const challenge = redirectUrl.searchParams.get('code_challenge')!;
+            const txCookie = cookiePair(login.headers['set-cookie'], 'tanko_oidc_tx')!;
+            const cb = await app.inject({
+                method: 'GET',
+                url: `/auth/callback?code=${encodeURIComponent(`${nonce}:${challenge}`)}&state=${encodeURIComponent(state)}`,
+                headers: { cookie: txCookie }
+            });
+            expect(cb.headers.location).toBe('/');
+            const sessionCookie = cookiePair(cb.headers['set-cookie'], SESSION_COOKIE)!;
+            const session = auth.sessionFromHeaders(sessionCookie);
+            expect(session?.sub).toBe('user-123');
+            expect(session?.name).toBe('Alice');
+            expect(session?.email).toBeUndefined();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('revokes the session token on logout', async () => {
+        const { app } = await buildApp(
+            {},
+            createMockFetch(() => ({ name: 'Alice' }))
+        );
+        try {
+            const login = await app.inject({ method: 'GET', url: '/auth/login' });
+            const redirectUrl = new URL(login.headers.location as string);
+            const state = redirectUrl.searchParams.get('state')!;
+            const nonce = redirectUrl.searchParams.get('nonce')!;
+            const challenge = redirectUrl.searchParams.get('code_challenge')!;
+            const txCookie = cookiePair(login.headers['set-cookie'], 'tanko_oidc_tx')!;
+            const cb = await app.inject({
+                method: 'GET',
+                url: `/auth/callback?code=${encodeURIComponent(`${nonce}:${challenge}`)}&state=${encodeURIComponent(state)}`,
+                headers: { cookie: txCookie }
+            });
+            const sessionCookie = cookiePair(cb.headers['set-cookie'], SESSION_COOKIE)!;
+            expect((await app.inject({ method: 'GET', url: '/api/bootstrap', headers: { cookie: sessionCookie } })).statusCode).toBe(200);
+
+            const logout = await app.inject({
+                method: 'POST',
+                url: '/api/auth/logout',
+                headers: { cookie: sessionCookie, [TOKEN_HEADER]: apiToken }
+            });
+            expect(logout.statusCode).toBe(200);
+            expect((await app.inject({ method: 'GET', url: '/api/bootstrap', headers: { cookie: sessionCookie } })).statusCode).toBe(401);
+        } finally {
+            await app.close();
+        }
+    });
+});
+
+describe('server config: OIDC scopes', () => {
+    it('does not request the groups scope by default', () => {
+        const previous = {
+            issuer: process.env.OIDC_ISSUER,
+            clientId: process.env.OIDC_CLIENT_ID,
+            allowedGroups: process.env.OIDC_ALLOWED_GROUPS,
+            scopes: process.env.OIDC_SCOPES
+        };
+        process.env.OIDC_ISSUER = 'https://id.example';
+        process.env.OIDC_CLIENT_ID = 'tanko';
+        process.env.OIDC_ALLOWED_GROUPS = 'tanko';
+        delete process.env.OIDC_SCOPES;
+        try {
+            expect(loadConfig().oidc?.scopes).toBe('openid profile email');
+        } finally {
+            for (const [key, value] of [
+                ['OIDC_ISSUER', previous.issuer],
+                ['OIDC_CLIENT_ID', previous.clientId],
+                ['OIDC_ALLOWED_GROUPS', previous.allowedGroups],
+                ['OIDC_SCOPES', previous.scopes]
+            ] as const) {
+                if (value === undefined) {
+                    delete process.env[key];
+                } else {
+                    process.env[key] = value;
+                }
+            }
         }
     });
 });

@@ -38,7 +38,7 @@ beforeAll(async () => {
     };
     // the alternative source answers only when searched by the alias - the
     // current title (or an alias-less crawl) finds nothing on it
-    const adapters = {
+    const adapters: Record<string, unknown> = {
         s1: { label: 'Source One', searchMangas: async () => [], getChapters: async () => [] },
         s2: {
             label: 'Source Two',
@@ -173,12 +173,12 @@ describe('alias routes', () => {
         expect(body.entry.aliases).toEqual(['ORV', 'Na Honjaman Level Up', 'I Level Up Alone']);
     });
 
-    it('GET alternatives auto-fetches AniList names when no source is found and retries the crawl', async () => {
+    it('POST alternatives auto-fetches AniList names when no source is found and retries the crawl', async () => {
         store.setAliases(entryId, []);
         vi.stubGlobal('fetch', async () =>
             jsonResponse({ data: { Page: { media: [anilistMedia('Solo Leveling', 'Na Honjaman Level Up', ['Other Name'])] } } })
         );
-        const response = await app.inject({ method: 'GET', url: `/api/library/${entryId}/alternatives` });
+        const response = await app.inject({ method: 'POST', url: `/api/library/${entryId}/alternatives` });
         expect(response.statusCode).toBe(200);
         const body = response.json();
         // first crawl (title only) missed; the retry through 'Other Name' found s2
@@ -187,15 +187,26 @@ describe('alias routes', () => {
         expect(store.getEntry(entryId)?.aliases).toEqual(['Na Honjaman Level Up', 'Other Name']);
     });
 
-    it('GET alternatives reports nothing new when AniList has no convincing match', async () => {
+    it('POST alternatives reports nothing new when AniList has no convincing match', async () => {
         // fresh entry: the AniList negative cache must not mask the lookup
         const { entry } = await store.addEntry({ sourceId: 's1', mangaId: 'm2', title: 'Solo Leveling', backlog: 'ignore' });
         vi.stubGlobal('fetch', async () => jsonResponse({ data: { Page: { media: [anilistMedia(null, 'Totally Different Series')] } } }));
-        const response = await app.inject({ method: 'GET', url: `/api/library/${entry.id}/alternatives` });
+        const response = await app.inject({ method: 'POST', url: `/api/library/${entry.id}/alternatives` });
         expect(response.statusCode).toBe(200);
         const body = response.json();
         expect(body.alternatives).toEqual([]);
         expect(body.autoAliases).toBeUndefined();
         expect(store.getEntry(entry.id)?.aliases).toBeUndefined();
+    });
+
+    it('GET alternatives stays read-only (no AniList lookup, no alias write)', async () => {
+        store.setAliases(entryId, []);
+        const fetchSpy = vi.fn();
+        vi.stubGlobal('fetch', fetchSpy);
+        const response = await app.inject({ method: 'GET', url: `/api/library/${entryId}/alternatives` });
+        expect(response.statusCode).toBe(200);
+        expect(response.json().autoAliases).toBeUndefined();
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(store.getEntry(entryId)?.aliases).toBeUndefined();
     });
 });

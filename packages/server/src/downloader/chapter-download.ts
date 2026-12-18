@@ -45,7 +45,7 @@ export async function downloadChapterPages(
     zip: JSZip | undefined,
     ctx: ChapterDownloadContext
 ): Promise<{ mode: 'cbz' | 'img'; pageCount: number }> {
-    let leadingZeroes = String(pages.length).length;
+    const leadingZeroes = String(pages.length).length;
     const startedAt = Date.now();
     let pausedMs = 0;
     let archive = zip;
@@ -89,8 +89,6 @@ export async function downloadChapterPages(
                 ctx.update(row.id, { pages_total: fresh.length });
             }
             pages = fresh;
-            // the refreshed list may be longer: keep zero-padding in step
-            leadingZeroes = String(pages.length).length;
             page = await fetchPageWithRetries(pages[index], source, ctx.gate);
         }
         const { mime, data } = page;

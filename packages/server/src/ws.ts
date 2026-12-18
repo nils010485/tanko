@@ -1,9 +1,3 @@
-/**
- * Event bus + WebSocket broadcast to the dashboard.
- * Server modules emit typed events; every connected WS client receives them
- * as JSON. Also keeps a ring buffer of recent events for late joiners.
- */
-
 import type { WsEvent } from '@tanko/shared';
 import { WebSocket } from 'ws';
 

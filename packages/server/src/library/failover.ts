@@ -432,12 +432,21 @@ export class FailoverService {
             // exact match + opt-in setting: migrate right away instead of
             // queuing a suggestion the user would trivially confirm
             if ((better.score ?? 0) >= EXACT_MATCH_SCORE && this.opts.isAutoMigrateExactEnabled?.()) {
-                const result = await this.opts.store.migrateEntry(entry.id, better);
-                this.opts.afterMigrate?.(entry.id);
-                this.opts.onAutoMigrate?.(entry, better, result.kept, result.total);
-                this._log(
-                    `[failover] "${entry.title}" migré automatiquement vers ${better.sourceLabel} (correspondance exacte, ${result.kept}/${result.total} chapitres conservés)`
-                );
+                // same probe lock/cooldown as maybeMigrate: a detection crawl
+                // must not migrate while an outage probe owns the entry
+                if (!this.tryBeginProbe(entry.id)) {
+                    return false;
+                }
+                try {
+                    const result = await this.opts.store.migrateEntry(entry.id, better);
+                    this.opts.afterMigrate?.(entry.id);
+                    this.opts.onAutoMigrate?.(entry, better, result.kept, result.total);
+                    this._log(
+                        `[failover] "${entry.title}" migré automatiquement vers ${better.sourceLabel} (correspondance exacte, ${result.kept}/${result.total} chapitres conservés)`
+                    );
+                } finally {
+                    this.endProbe(entry.id);
+                }
                 return true;
             }
             this.opts.store.setMigrationSuggestion(entry.id, better);

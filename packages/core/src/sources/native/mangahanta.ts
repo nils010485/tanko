@@ -10,7 +10,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { SourceError } from '../types.js';
-import { absoluteUrl, backgroundUrl, checkHealthViaSearch, fetchNativeText, noPagesError, pinToOrigin } from './http.js';
+import { absoluteUrl, backgroundUrl, checkHealthViaSearch, fetchNativeText, fetchWithTimeout, noPagesError, pinToOrigin } from './http.js';
 
 /** Safety cap for the admin-ajax chapter pagination (10 chapters/page). */
 const MAX_CHAPTER_PAGES = 200;
@@ -105,7 +105,7 @@ export class MangaHantaConnector implements SourceAdapter {
                         order: 'desc',
                         lang
                     });
-                    const response = await fetch(`${this.base}/wp-admin/admin-ajax.php`, {
+                    const response = await fetchWithTimeout(`${this.base}/wp-admin/admin-ajax.php`, {
                         method: 'POST',
                         headers: {
                             'user-agent': randomUserAgent(),

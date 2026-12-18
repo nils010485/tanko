@@ -29,7 +29,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { errorMessage, SourceError } from '../types.js';
-import { checkHealthViaProbe } from './http.js';
+import { checkHealthViaProbe, fetchWithTimeout } from './http.js';
 
 const SERIES_MARKER = 'c-series-items__item';
 const SITE = 'https://pocket.shonenmagazine.com';
@@ -68,7 +68,7 @@ export class MagaPokeConnector implements SourceAdapter {
     readonly url = SITE;
 
     private async _getText(url: string): Promise<string> {
-        const response = await fetch(url, {
+        const response = await fetchWithTimeout(url, {
             headers: { 'user-agent': randomUserAgent(), accept: 'text/html,application/xhtml+xml,*/*', 'accept-language': 'ja,en,*;q=0.5' },
             redirect: 'follow'
         });
@@ -148,7 +148,7 @@ export class MagaPokeConnector implements SourceAdapter {
     async getPages(_manga: MangaInfo, chapter: ChapterInfo): Promise<PageList> {
         const episodeId = (chapter.id.match(/\d+/) || [])[0] || chapter.id;
         const url = `${VIEWER_API}/web/episode/viewer?episode_id=${episodeId}`;
-        const response = await fetch(url, {
+        const response = await fetchWithTimeout(url, {
             headers: {
                 'user-agent': randomUserAgent(),
                 accept: 'application/json',

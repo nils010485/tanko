@@ -9,7 +9,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { SourceError } from '../types.js';
-import { absoluteUrl, checkHealthViaSearch, fetchNativeText, lazySrc, noPagesError, pinToOrigin } from './http.js';
+import { absoluteUrl, checkHealthViaSearch, fetchNativeText, fetchWithTimeout, lazySrc, noPagesError, pinToOrigin } from './http.js';
 
 interface DataTablesRow {
     id?: number | string;
@@ -39,7 +39,7 @@ export class HeavenMangaConnector implements SourceAdapter {
 
     /** DataTables serverSide query: minimal params only (columns[...] makes it 500). */
     private async _getJson(url: string): Promise<DataTablesResponse> {
-        const response = await fetch(url, {
+        const response = await fetchWithTimeout(url, {
             headers: {
                 'user-agent': randomUserAgent(),
                 accept: 'application/json, text/javascript, */*; q=0.01',

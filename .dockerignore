@@ -8,3 +8,8 @@ poc
 ../hakuneko-src
 hakuneko-src
 **/*.tsbuildinfo
+docs
+scripts
+.plasma
+.env*
+docker-compose.yml

@@ -245,14 +245,7 @@ export function useLibraryActions({
         }
     };
 
-    const toggleFollow = async (entry: LibraryEntryDto, value: boolean) => {
-        try {
-            await api.setAutoDownload(entry.id, value);
-            await refreshLibrary();
-        } catch (error) {
-            toast.error((error as Error).message);
-        }
-    };
+    const toggleFollow = (entry: LibraryEntryDto, value: boolean) => actions.toggleFollow(entry, value);
 
     const togglePaused = (entry: LibraryEntryDto) => actions.togglePaused(entry);
 

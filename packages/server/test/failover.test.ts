@@ -162,7 +162,7 @@ describe('opt-in stalled-source detection (suggestIfStalled)', () => {
     beforeAll(async () => {
         // own adapters: a long series stalled at ch. 150, alternatives at
         // 152 (enough), 151 (one short) and 12 (way behind)
-        const adapters = {
+        const adapters: Record<string, unknown> = {
             current: adapterWith(150, 'Stalled Series'),
             ahead: adapterWith(152, 'Stalled Series'),
             barely: adapterWith(151, 'Stalled Series'),
@@ -220,7 +220,7 @@ describe('opt-in stalled-source detection (suggestIfStalled)', () => {
 describe('search aliases (manual / AniList names)', () => {
     it('searches every alias until a source answers and scores against the best matching name', async () => {
         const queries: string[] = [];
-        const adapters = {
+        const adapters: Record<string, unknown> = {
             current: adapterWith(5, 'Aliased Series'),
             renamed: {
                 // answers only when searched by the alias (the current title misses)
@@ -303,12 +303,32 @@ describe('opt-in auto-migration on exact matches (autoMigrateExactMatch)', () =>
         expect(entry?.migrationSuggestion?.sourceId).toBe('stranger');
         expect(afterMigrate).not.toHaveBeenCalled();
     });
+
+    it('does not auto-migrate while another probe holds the entry', async () => {
+        const localAfterMigrate = vi.fn();
+        const local = new FailoverService({
+            registry: registry as never,
+            store,
+            listSources: async () => sourceInfos,
+            getPreferredLanguages: () => ['en'],
+            isDetectionEnabled: () => true,
+            isAutoMigrateExactEnabled: () => true,
+            afterMigrate: localAfterMigrate
+        });
+        const { entry } = await store.addEntry({ sourceId: 'current', mangaId: 'lock-1', title: 'Starved Series', backlog: 'ignore' });
+        expect(local.tryBeginProbe(entry.id)).toBe(true);
+
+        expect(await local.suggestIfIncomplete({ id: entry.id, sourceId: 'current', title: 'Starved Series' }, 8)).toBe('miss');
+        expect(store.getEntry(entry.id)?.sourceId).toBe('current');
+        expect(store.getEntry(entry.id)?.migrationSuggestion).toBeUndefined();
+        expect(localAfterMigrate).not.toHaveBeenCalled();
+    });
 });
 
 describe('minimum match score (weak lookalikes)', () => {
     it('never migrates, suggests, nor even probes a candidate below the review threshold', async () => {
         let probed = 0;
-        const weakAdapters = {
+        const weakAdapters: Record<string, unknown> = {
             current: adapterWith(8, 'Into the Light, Once Again'),
             lookalike: {
                 // 0.38 against the entry title - the KunManga case

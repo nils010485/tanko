@@ -23,7 +23,19 @@ export function absoluteUrl(href: string | undefined | null, base: string): stri
 
 const RETRY_ATTEMPTS = 3; // initial try + 2 retries
 const REQUEST_TIMEOUT_MS = 60_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
 const RETRY_BASE_DELAY_MS = 2500;
+
+/** fetch with an abort deadline (30s by default); an explicit init.signal wins. */
+export function fetchWithTimeout(url: string | URL, init: RequestInit = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
+    return fetch(url, { ...init, signal: init.signal ?? AbortSignal.timeout(timeoutMs) });
+}
+
+/** Chapter number carried by a chapter URL; `fallback` when the URL has none. */
+export function chapterNumber(url: string, fallback = Number.POSITIVE_INFINITY): number {
+    const match = /\/(?:chapter[-/]|bl\/[^/]+\/)(\d+(?:\.\d+)?)/.exec(url);
+    return match ? Number.parseFloat(match[1]) : fallback;
+}
 
 export interface RetryingFetchOptions {
     /** connector id (error attribution) */
@@ -102,9 +114,9 @@ export async function fetchJson<T>(url: string | URL, options: FetchJsonOptions)
     const response = await fetch(String(url), {
         headers: { 'user-agent': randomUserAgent(), accept: 'application/json', ...options.headers },
         redirect: 'follow',
-        ...(options.timeoutMs !== undefined ? { signal: AbortSignal.timeout(options.timeoutMs) } : {})
+        signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
     });
-    const httpSite = options.hostname ?? new URL(String(url)).pathname;
+    const httpSite = options.hostname ?? new URL(String(url)).hostname;
     if (!response.ok) {
         throw new SourceError(`HTTP ${response.status} sur ${httpSite}`, options.id);
     }
@@ -124,7 +136,8 @@ export interface RefererImageOptions {
 
 export async function fetchRefererImage(url: string, options: RefererImageOptions): Promise<{ mime: string; data: Uint8Array }> {
     const response = await fetch(url, {
-        headers: { 'user-agent': randomUserAgent(), referer: options.referer, accept: options.accept ?? 'image/*' }
+        headers: { 'user-agent': randomUserAgent(), referer: options.referer, accept: options.accept ?? 'image/*' },
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS)
     });
     if (!response.ok) {
         throw new SourceError(options.error(response.status, new URL(url).hostname), options.id);
@@ -212,6 +225,7 @@ export async function fetchNativeText(url: string, options: NativeTextOptions): 
                 ...options.headers
             },
             redirect: 'follow',
+            signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
             ...options.init
         });
     } catch {

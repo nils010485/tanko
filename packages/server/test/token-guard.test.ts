@@ -41,4 +41,24 @@ describe('token guard', () => {
         const response = await app.inject({ method: 'POST', url: '/api/mutate', headers: { [TOKEN_HEADER]: apiToken } });
         expect(response.statusCode).toBe(200);
     });
+
+    it('rejects a Host header that is neither the public URL nor a loopback host', async () => {
+        const evil = await app.inject({ method: 'GET', url: '/api/read', headers: { host: 'rebind.evil.example' } });
+        expect(evil.statusCode).toBe(403);
+        const ipv6 = await app.inject({ method: 'GET', url: '/api/read', headers: { host: '[::1]:8080' } });
+        expect(ipv6.statusCode).toBe(200);
+    });
+
+    it('allows the configured public URL host', async () => {
+        const publicApp = Fastify();
+        registerTokenGuard(publicApp, undefined, { publicUrl: 'https://tanko.example:8443' });
+        publicApp.get('/api/read', async () => ({ ok: true }));
+        await publicApp.ready();
+        try {
+            expect((await publicApp.inject({ method: 'GET', url: '/api/read', headers: { host: 'tanko.example:8443' } })).statusCode).toBe(200);
+            expect((await publicApp.inject({ method: 'GET', url: '/api/read', headers: { host: 'other.example' } })).statusCode).toBe(403);
+        } finally {
+            await publicApp.close();
+        }
+    });
 });

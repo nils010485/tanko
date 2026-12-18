@@ -10,7 +10,7 @@ import { api, getBootToken, resetBootToken } from './api.js';
 /** One Activity tab line - structured event (WS `log` + REST history). */
 export type LogLine = ActivityLogDto;
 
-export interface LiveState {
+interface LiveState {
     connected: boolean;
     library: LibraryEntryDto[];
     libraryLoaded: boolean;
@@ -164,6 +164,10 @@ export function useLiveState(activityVisible = false): LiveState {
                     const message = JSON.parse(event.data) as WsEvent;
                     switch (message.type) {
                         case 'library.updated':
+                            if (message.entry.hidden) {
+                                setLibrary(current => current.filter(entry => entry.id !== message.entry.id));
+                                break;
+                            }
                             // the event may be published without the cover decoration; keep the last known coverUrl
                             setLibrary(current =>
                                 upsert(

@@ -22,7 +22,7 @@ import { useToast } from '../components/toast.js';
 import { Badge, Button, Card, EmptyState, ErrorDetail, Input, SectionTitle } from '../components/ui.js';
 import { useI18n } from '../i18n/index.js';
 import { api, apiErrorText, RequestError } from '../lib/api.js';
-import { useEscapeKey, useUnmounted } from '../lib/hooks.js';
+import { useEscapeKey, useOnSourcesVersion, useUnmounted } from '../lib/hooks.js';
 import { hideBrokenSources, recheckAllSources, sourceRank, statusLabel } from '../lib/sources.js';
 
 /** Canonical URL of a search result, when the connector exposes one (some use
@@ -155,6 +155,7 @@ export default function Discover({
     const closePreview = () => {
         previewSeq.current++;
         setPreview(null);
+        setPreviewLoading(false);
     };
 
     // Ctrl+K / Cmd+K focuses the search input from anywhere in the view
@@ -220,15 +221,7 @@ export default function Discover({
             .catch(() => undefined);
     }, []);
 
-    // rolling health re-checks push sources.updated - refresh the statuses live
-    const seenSourcesVersion = useRef(sourcesVersion);
-    useEffect(() => {
-        if (sourcesVersion === seenSourcesVersion.current) {
-            return;
-        }
-        seenSourcesVersion.current = sourcesVersion;
-        void refreshSources().catch(() => undefined);
-    }, [sourcesVersion, refreshSources]);
+    useOnSourcesVersion(sourcesVersion, refreshSources);
     // close the combobox / the suggestions when clicking outside
     useEffect(() => {
         const onClick = (event: MouseEvent) => {
@@ -262,6 +255,7 @@ export default function Discover({
         setSelected(null);
         previewSeq.current++;
         setPreview(null);
+        setPreviewLoading(false);
         setFollowTarget(null);
         setDuplicate(null);
         setCompare(null);
@@ -613,6 +607,7 @@ export default function Discover({
         setDuplicateBusy(true);
         try {
             await api.linkSource(existing.id, { sourceId: manga.sourceId, mangaId: manga.id, title: manga.title, url: mangaUrlOf(manga) });
+            setAdded(current => new Map(current).set(`${manga.sourceId}:${manga.id}`, existing.id));
             const sourceLabel = sources.find(candidate => candidate.id === manga.sourceId)?.label ?? manga.sourceId;
             toast.success(t('discover.duplicateLinked', { title: existing.title, source: sourceLabel }));
             setDuplicate(null);
@@ -701,6 +696,7 @@ export default function Discover({
                         dimmed={scope === 'global'}
                         comboRef={comboRef}
                         onPick={source => {
+                            cancelIncremental();
                             setSourceId(source.id);
                             rememberSource(source.id);
                             setComboOpen(false);

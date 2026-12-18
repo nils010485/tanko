@@ -6,63 +6,9 @@
 import type { LookupAddress } from 'node:dns';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { isPrivateAddress } from '@tanko/shared';
 
-// IPv4: this-network, private, CGNAT, loopback, link-local (incl. cloud
-// metadata), benchmark, reserved
-const BLOCKED_V4 = [
-    '0.0.0.0/8',
-    '10.0.0.0/8',
-    '100.64.0.0/10',
-    '127.0.0.0/8',
-    '169.254.0.0/16',
-    '172.16.0.0/12',
-    '192.0.0.0/24',
-    '192.168.0.0/16',
-    '198.18.0.0/15',
-    '240.0.0.0/4'
-];
-// IPv6: unspecified, loopback, unique-local, link-local, NAT64, 6to4
-const BLOCKED_V6 = ['::/128', '::1/128', '64:ff9b::/96', '2002::/16', 'fc00::/7', 'fe80::/10'];
-
-function buildBlockList(subnets: string[], family: 'ipv4' | 'ipv6'): net.BlockList {
-    const list = new net.BlockList();
-    for (const subnet of subnets) {
-        const [address, bits] = subnet.split('/');
-        list.addSubnet(address, Number(bits), family);
-    }
-    return list;
-}
-
-const v4List = buildBlockList(BLOCKED_V4, 'ipv4');
-const v6List = buildBlockList(BLOCKED_V6, 'ipv6');
-
-export function isPrivateAddress(address: string): boolean {
-    if (net.isIPv4(address)) {
-        return v4List.check(address, 'ipv4');
-    }
-    if (!net.isIPv6(address)) {
-        return false;
-    }
-    // IPv4-mapped: ::ffff:10.0.0.5 (dotted) or ::ffff:a00:5 (hex, WHATWG
-    // URL serializes to hex) - check the embedded IPv4 instead
-    const embedded = address.match(/^::ffff:(.+)$/i);
-    if (embedded) {
-        const tail = embedded[1];
-        if (net.isIPv4(tail)) {
-            return v4List.check(tail, 'ipv4');
-        }
-        const groups = tail.split(':');
-        if (groups.length === 2) {
-            const high = Number.parseInt(groups[0], 16);
-            const low = Number.parseInt(groups[1], 16);
-            if (Number.isFinite(high) && Number.isFinite(low)) {
-                return v4List.check(`${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`, 'ipv4');
-            }
-        }
-        return true; // malformed mapped form: refuse
-    }
-    return v6List.check(address, 'ipv6');
-}
+export { isPrivateAddress };
 
 /** URL rejected by the SSRF guard: a bad client request (400), not an upstream failure (502). */
 export class BlockedUrlError extends Error {}
@@ -139,17 +85,54 @@ export async function fetchGuarded(raw: string, init: RequestInit = {}): Promise
     }
 }
 
+export const IMAGE_SECURITY_HEADERS = {
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox"
+} as const;
+
+const RASTER_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
+
+function sniffRasterType(body: Buffer): string | undefined {
+    if (body.length >= 8 && body.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+        return 'image/png';
+    }
+    if (body.length >= 3 && body[0] === 0xff && body[1] === 0xd8 && body[2] === 0xff) {
+        return 'image/jpeg';
+    }
+    if (body.length >= 6 && /^GIF8[79]a$/.test(body.subarray(0, 6).toString('ascii'))) {
+        return 'image/gif';
+    }
+    if (body.length >= 12 && body.subarray(0, 4).toString('ascii') === 'RIFF' && body.subarray(8, 12).toString('ascii') === 'WEBP') {
+        return 'image/webp';
+    }
+    if (body.length >= 2 && body.subarray(0, 2).toString('ascii') === 'BM') {
+        return 'image/bmp';
+    }
+    if (body.length >= 12 && body.subarray(4, 8).toString('ascii') === 'ftyp' && /^avi[fs]$/.test(body.subarray(8, 12).toString('ascii'))) {
+        return 'image/avif';
+    }
+    return undefined;
+}
+
 /** Shared image-proxy contract: refuse non-image bodies (hotlink-protection
  *  HTML served with a 200) and free the socket on refusal; cap the accepted body. */
 export type ImageReadResult = { ok: true; contentType: string; body: Buffer } | { ok: false; status: number; contentType: string };
 
 export async function readImageResponse(response: Response, maxBytes: number): Promise<ImageReadResult> {
-    const contentType = response.headers.get('content-type')?.toLowerCase() || '';
-    if (!response.ok || !contentType.startsWith('image')) {
+    const contentType = (response.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+    if (!response.ok || (!RASTER_IMAGE_TYPES.has(contentType) && contentType !== 'image')) {
         await response.body?.cancel().catch(() => undefined);
         return { ok: false, status: response.status, contentType };
     }
-    return { ok: true, contentType, body: await readBodyCapped(response, maxBytes) };
+    const body = await readBodyCapped(response, maxBytes);
+    if (contentType === 'image') {
+        const sniffed = sniffRasterType(body);
+        if (!sniffed) {
+            return { ok: false, status: response.status, contentType };
+        }
+        return { ok: true, contentType: sniffed, body };
+    }
+    return { ok: true, contentType, body };
 }
 
 /** Read a response body as a Buffer, aborting as soon as maxBytes is exceeded. */

@@ -131,23 +131,21 @@ function verifySignedPayload<T extends { exp?: number }>(token: string, secret: 
 }
 
 function sanitizeReturnTo(raw: unknown): string {
-    if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\')) {
+    if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) {
         return '/';
+    }
+    for (const char of raw) {
+        const code = char.codePointAt(0) ?? 0;
+        if (code < 0x20 || code === 0x7f) {
+            return '/';
+        }
     }
     return raw;
 }
 
-function firstHeader(value: string | string[] | undefined): string | undefined {
-    const raw = Array.isArray(value) ? value[0] : value;
-    return raw?.split(',')[0]?.trim() || undefined;
-}
-
 function isSecureRequest(request: FastifyRequest, publicUrl?: string): boolean {
-    if (publicUrl?.startsWith('https://')) {
-        return true;
-    }
-    if (firstHeader(request.headers['x-forwarded-proto']) === 'https') {
-        return true;
+    if (publicUrl) {
+        return publicUrl.startsWith('https://');
     }
     return request.protocol === 'https';
 }
@@ -156,11 +154,8 @@ function resolveOrigin(request: FastifyRequest, publicUrl?: string): string {
     if (publicUrl) {
         return publicUrl;
     }
-    const proto = firstHeader(request.headers['x-forwarded-proto']);
-    const scheme = proto === 'https' || proto === 'http' ? proto : request.protocol;
-    const rawHost = firstHeader(request.headers['x-forwarded-host']) || request.headers.host || '';
-    const host = /^(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(:\d+)?$/.test(rawHost) ? rawHost : 'localhost:8080';
-    return `${scheme}://${host}`;
+    const host = /^(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(:\d+)?$/.test(request.host) ? request.host : 'localhost:8080';
+    return `${request.protocol}://${host}`;
 }
 
 function formatCookie(name: string, value: string, maxAge: number, secure: boolean): string {
@@ -203,6 +198,7 @@ export class OidcAuthService {
     private readonly secret: string;
     private readonly fetchImpl: typeof fetch;
     private readonly pending = new Map<string, PendingTx>();
+    private readonly revoked = new Map<string, number>();
     private discovery?: Promise<DiscoveryDoc>;
     private jwks?: { keys: JwkKey[]; fetchedAt: number };
 
@@ -217,10 +213,29 @@ export class OidcAuthService {
         this.fetchImpl = opts.fetchImpl ?? directFetch;
     }
 
+    private revokeToken(token: string, exp: number): void {
+        const now = Math.floor(Date.now() / 1000);
+        for (const [hash, until] of this.revoked) {
+            if (until <= now) {
+                this.revoked.delete(hash);
+            }
+        }
+        this.revoked.set(crypto.createHash('sha256').update(token).digest('hex'), exp);
+    }
+
     sessionFromHeaders(cookieHeader: string | undefined): OidcSession | null {
         const token = parseCookies(cookieHeader)[SESSION_COOKIE];
         if (!token) {
             return null;
+        }
+        const hash = crypto.createHash('sha256').update(token).digest('hex');
+        const now = Math.floor(Date.now() / 1000);
+        const until = this.revoked.get(hash);
+        if (until !== undefined) {
+            if (until > now) {
+                return null;
+            }
+            this.revoked.delete(hash);
         }
         const session = verifySignedPayload<OidcSession>(token, this.secret);
         if (!session || typeof session.sub !== 'string' || typeof session.name !== 'string') {
@@ -321,6 +336,13 @@ export class OidcAuthService {
 
         app.post('/api/auth/logout', async (request, reply) => {
             const secure = isSecureRequest(request, this.opts.config.publicUrl);
+            const token = parseCookies(request.headers.cookie)[SESSION_COOKIE];
+            if (token) {
+                const session = verifySignedPayload<OidcSession>(token, this.secret);
+                if (session && typeof session.exp === 'number') {
+                    this.revokeToken(token, session.exp);
+                }
+            }
             appendSetCookie(reply, formatCookie(SESSION_COOKIE, '', 0, secure));
             let logoutUrl: string | undefined;
             try {
@@ -485,6 +507,9 @@ export class OidcAuthService {
             const info = await this.fetchJson<IdTokenClaims>(discovery.userinfo_endpoint, {
                 headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
             });
+            if (info.sub && claims.sub && info.sub !== claims.sub) {
+                return claims;
+            }
             return { ...info, ...claims, groups: claims.groups ?? info.groups };
         } catch {
             return claims;

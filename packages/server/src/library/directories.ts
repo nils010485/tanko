@@ -12,9 +12,12 @@ import type { StoreContext } from './context.js';
 import { seriesDirectory } from './context.js';
 import type { EntryRow } from './rows.js';
 
-/** Whether a library entry already owns this relative directory. */
+/** Whether a library entry already owns this relative directory (matched on
+ *  the case/punctuation-insensitive key, like the on-disk folder lookup). */
 function directoryTaken(ctx: StoreContext, rel: string): boolean {
-    return Boolean(ctx.q.get('SELECT id FROM library WHERE directory = ? LIMIT 1', rel));
+    const wanted = directoryKey(rel);
+    const rows = ctx.q.all<{ directory: string }>('SELECT directory FROM library WHERE directory IS NOT NULL');
+    return rows.some(row => directoryKey(row.directory) === wanted);
 }
 
 /** Relative ('/'-separated) form of `directory` when it lies inside the data
@@ -75,7 +78,10 @@ export function allocateDirectory(ctx: StoreContext, opts: { title: string; sour
 function hasRecordedPaths(ctx: StoreContext, entryId: number, rel: string): boolean {
     const base = ctx.queueSettings.dataDirectory;
     const rows = ctx.q.all<{ path: string }>('SELECT path FROM library_chapters WHERE entry_id = ? AND path IS NOT NULL AND length(path) > 0', entryId);
-    return rows.some(row => relativeOrNull(base, path.dirname(row.path)) === rel);
+    return rows.some(row => {
+        const recorded = relativeOrNull(base, path.dirname(row.path));
+        return recorded !== null && directoryKey(recorded) === directoryKey(rel);
+    });
 }
 
 /**

@@ -10,7 +10,7 @@
  */
 
 import type { MangaInfo, SourceAdapter } from '@tanko/core';
-import type { GlobalSearchSourceResultDto, GlobalSearchStatusDto } from '@tanko/shared';
+import type { GlobalSearchSourceResultDto, GlobalSearchStatusDto, MangaDto } from '@tanko/shared';
 import { mangaLanguagesAllowed, sourceUsable } from '../languages.js';
 
 const CONCURRENCY = 16;
@@ -21,8 +21,39 @@ const SOURCE_TIMEOUT_MS = 12_000;
 const OVERALL_DEADLINE_MS = 180_000;
 /** Result cap per source (the UI groups by source, 20 cards is plenty). */
 const RESULTS_PER_SOURCE = 20;
-/** Finished jobs stay pollable for a while, then are purged. */
-const JOB_RETENTION_MS = 5 * 60_000;
+const JOB_RETENTION_MS = 60_000;
+export const MAX_QUERY_LENGTH = 200;
+export const MAX_CONCURRENT_JOBS = 2;
+
+export function selectSourceSearchResults(
+    mangas: MangaInfo[],
+    preferred: string[],
+    sourceId: string,
+    cap: number
+): { total: number; hiddenByLanguage: number; mangas: MangaDto[] } {
+    // native MangaDex search emits one entry per title/alt-title (import
+    // matching relies on it): display keeps a single card per manga
+    const unique = new Map<string, MangaInfo>();
+    for (const manga of mangas) {
+        if (!unique.has(String(manga.id))) {
+            unique.set(String(manga.id), manga);
+        }
+    }
+    // titles known to lack chapters in the preferred languages (native
+    // MangaDex metadata) are dropped instead of looking empty later
+    const allowed = [...unique.values()].filter(manga => mangaLanguagesAllowed(manga.languages, preferred));
+    return {
+        total: allowed.length,
+        hiddenByLanguage: mangas.filter(manga => !mangaLanguagesAllowed(manga.languages, preferred)).length,
+        mangas: allowed.slice(0, cap).map(manga => ({
+            sourceId,
+            id: manga.id,
+            title: manga.title,
+            url: manga.url,
+            thumbnail: manga.thumbnail
+        }))
+    };
+}
 
 export interface GlobalSearchTarget {
     id: string;
@@ -36,6 +67,8 @@ interface GlobalSearchJob {
     id: number;
     query: string;
     done: boolean;
+    /** Timestamp the job completed (used to expire finished jobs). */
+    finishedAt?: number;
     /** Set by cancel(): workers stop pulling targets, remaining ones are skipped. */
     cancelled?: boolean;
     targets: GlobalSearchTarget[];
@@ -56,19 +89,52 @@ export class GlobalSearchService {
             concurrency?: number;
             sourceTimeoutMs?: number;
             overallDeadlineMs?: number;
+            jobRetentionMs?: number;
         }
     ) {}
 
+    private retention(): number {
+        return this.opts.jobRetentionMs ?? JOB_RETENTION_MS;
+    }
+
+    private purgeFinished(): void {
+        const now = Date.now();
+        for (const [id, job] of this.jobs) {
+            if (job.finishedAt !== undefined && now - job.finishedAt >= this.retention()) {
+                this.jobs.delete(id);
+            }
+        }
+    }
+
     /** Start a search job; results accumulate in the background. */
     async start(query: string): Promise<{ jobId: number; targets: number }> {
-        const targets = await this.opts.listSources();
-        const job: GlobalSearchJob = { id: this.nextJobId++, query, done: false, targets, results: [] };
+        if (query.length > MAX_QUERY_LENGTH) {
+            throw Object.assign(new Error(`Recherche trop longue (max ${MAX_QUERY_LENGTH} caractères)`), { statusCode: 400 });
+        }
+        this.purgeFinished();
+        const active = [...this.jobs.values()].filter(job => !job.done).length;
+        if (active >= MAX_CONCURRENT_JOBS) {
+            throw Object.assign(new Error('Trop de recherches globales en cours - réessayez quand une recherche est terminée'), { statusCode: 400 });
+        }
+        const job: GlobalSearchJob = { id: this.nextJobId++, query, done: false, targets: [], results: [] };
         this.jobs.set(job.id, job);
-        void this._run(job).finally(() => {
-            const timer = setTimeout(() => this.jobs.delete(job.id), JOB_RETENTION_MS);
-            timer.unref();
-        });
-        return { jobId: job.id, targets: targets.length };
+        try {
+            job.targets = await this.opts.listSources();
+        } catch (error) {
+            this.jobs.delete(job.id);
+            throw error;
+        }
+        void this._run(job)
+            .catch(error => {
+                console.warn('[global-search] job failed:', (error as Error).message);
+                job.done = true;
+            })
+            .finally(() => {
+                job.finishedAt = Date.now();
+                const timer = setTimeout(() => this.jobs.delete(job.id), this.retention());
+                timer.unref();
+            });
+        return { jobId: job.id, targets: job.targets.length };
     }
 
     /** Polling snapshot; undefined once the job has been purged. `since` skips already-received results (append-only). */
@@ -150,14 +216,6 @@ export class GlobalSearchService {
                     }
                 );
             });
-            // native MangaDex search emits one entry per title/alt-title (import
-            // matching relies on it): display dedupes back to one card per manga
-            const unique = new Map<string, (typeof mangas)[number]>();
-            for (const manga of mangas) {
-                if (!unique.has(String(manga.id))) {
-                    unique.set(String(manga.id), manga);
-                }
-            }
             job.results.push({
                 sourceId: target.id,
                 sourceLabel: target.label,
@@ -169,16 +227,7 @@ export class GlobalSearchService {
                 // empty later; sources without the preferred language at all
                 // are flagged so the UI can de-emphasize rather than hide them
                 outOfLanguages: (preferred.length > 0 && !sourceUsable(target.tags || [], preferred)) || undefined,
-                mangas: [...unique.values()]
-                    .filter(manga => mangaLanguagesAllowed(manga.languages, preferred))
-                    .slice(0, RESULTS_PER_SOURCE)
-                    .map((manga): GlobalSearchSourceResultDto['mangas'][number] => ({
-                        sourceId: target.id,
-                        id: manga.id,
-                        title: manga.title,
-                        url: manga.url,
-                        thumbnail: manga.thumbnail
-                    }))
+                mangas: selectSourceSearchResults(mangas, preferred, target.id, RESULTS_PER_SOURCE).mangas
             });
         } catch (error) {
             job.results.push({

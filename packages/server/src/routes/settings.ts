@@ -104,6 +104,34 @@ export function readProxySettings(db: Database): ProxySettingsDto {
     return { enabled: stored.enabled === true, url: typeof stored.url === 'string' ? stored.url : '' };
 }
 
+function proxyCredentials(url: string): { redacted: string; hasAuth: boolean } {
+    let parsed: URL;
+    try {
+        parsed = new URL(url);
+    } catch {
+        return { redacted: url, hasAuth: false };
+    }
+    const hasAuth = Boolean(parsed.username || parsed.password);
+    if (!hasAuth) {
+        return { redacted: url, hasAuth };
+    }
+    parsed.username = '***';
+    parsed.password = '';
+    return { redacted: parsed.href, hasAuth };
+}
+
+function publicProxySettings(db: Database): ProxySettingsDto & { hasAuth: boolean } {
+    const settings = readProxySettings(db);
+    const { redacted, hasAuth } = proxyCredentials(settings.url);
+    return { enabled: settings.enabled, url: redacted, hasAuth };
+}
+
+const QUEUE_BOUNDS = {
+    parallelSources: { min: 1, max: 16 },
+    concurrencyPerSource: { min: 1, max: 32 },
+    throttleMs: { min: 0, max: 60_000 }
+} as const;
+
 /** Disk usage moves slowly and the walk is expensive (tens of thousands of
  *  CBZ) - serve the last result for a minute instead of walking repeatedly. */
 const SIZE_CACHE_TTL_MS = 60 * 1000;
@@ -145,7 +173,8 @@ export async function directorySize(directory: string): Promise<number> {
 export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueue, db: Database, covers?: CoverService): void {
     const getLanguages = createLanguagePreference(db);
 
-    app.get('/api/settings', async () => {
+    app.get('/api/settings', async (_request, reply) => {
+        reply.header('Cache-Control', 'no-store');
         const settings = queue.getSettings();
         return {
             queue: settings,
@@ -153,7 +182,7 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
             preferredLanguages: getLanguages(),
             uiLanguage: readUiLanguage(db),
             useFirstChapterCovers: covers?.isEnabled() ?? false,
-            proxy: readProxySettings(db),
+            proxy: publicProxySettings(db),
             ...readBooleanFlags(db)
         };
     });
@@ -194,6 +223,12 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
         if (body.useFirstChapterCovers !== undefined && typeof body.useFirstChapterCovers !== 'boolean') {
             return reply.code(400).send({ error: 'useFirstChapterCovers must be a boolean' });
         }
+        for (const [field, { min, max }] of Object.entries(QUEUE_BOUNDS)) {
+            const value = body[field as keyof typeof QUEUE_BOUNDS];
+            if (value !== undefined && (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max)) {
+                return reply.code(400).send({ error: `${field} must be an integer between ${min} and ${max}` });
+            }
+        }
         for (const { field } of BOOLEAN_FLAGS) {
             if (body[field] !== undefined && typeof body[field] !== 'boolean') {
                 return reply.code(400).send({ error: `${field} must be a boolean` });
@@ -210,9 +245,11 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
                 return reply.code(400).send({ error: 'proxy.url must be a string' });
             }
             const current = readProxySettings(db);
+            const requestedUrl = body.proxy.url === undefined ? current.url : body.proxy.url.trim();
+            const effectiveUrl = requestedUrl === proxyCredentials(current.url).redacted ? current.url : requestedUrl;
             if (body.proxy.enabled ?? current.enabled) {
                 try {
-                    parseProxyUrl((body.proxy.url ?? current.url).trim());
+                    parseProxyUrl(effectiveUrl);
                 } catch (error) {
                     return reply.code(400).send({ error: (error as Error).message });
                 }
@@ -251,20 +288,22 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
         }
         if (body.proxy !== undefined) {
             const current = readProxySettings(db);
-            const url = body.proxy.url === undefined ? current.url : body.proxy.url.trim();
-            const merged: ProxySettingsDto = { ...current, ...body.proxy, url };
+            const requestedUrl = body.proxy.url === undefined ? current.url : body.proxy.url.trim();
+            const effectiveUrl = requestedUrl === proxyCredentials(current.url).redacted ? current.url : requestedUrl;
+            const merged: ProxySettingsDto = { enabled: body.proxy.enabled ?? current.enabled, url: effectiveUrl };
             // apply first: a failing runtime must not leave a bad URL in SQLite
             await applyProxy(merged);
             db.kvSet(PROXY_KEY, JSON.stringify(merged));
         }
         const settings = queue.updateSettings(body);
         persistQueueSettings(db, settings);
+        reply.header('Cache-Control', 'no-store');
         return {
             queue: settings,
             preferredLanguages: getLanguages(),
             uiLanguage: readUiLanguage(db),
             useFirstChapterCovers: covers?.isEnabled() ?? false,
-            proxy: readProxySettings(db),
+            proxy: publicProxySettings(db),
             ...readBooleanFlags(db)
         };
     });

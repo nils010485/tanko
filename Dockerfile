@@ -37,12 +37,7 @@ FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
-# Le dashboard affiche __APP_VERSION__ lu dans packages/dashboard/package.json.
-# La CI y injecte le tag git (--build-arg APP_VERSION) pour que l'UI montre la
-# release reellement deployee au lieu de la version figee du fichier.
 ARG APP_VERSION=""
-
-ENV APP_VERSION=${APP_VERSION}
 
 COPY package.json package-lock.json* .npmrc ./
 COPY packages/shared/package.json packages/shared/
@@ -50,9 +45,7 @@ COPY packages/core/package.json packages/core/
 COPY packages/server/package.json packages/server/
 COPY packages/dashboard/package.json packages/dashboard/
 RUN if [ -n "$APP_VERSION" ]; then \
-      for f in package.json packages/shared/package.json packages/core/package.json packages/server/package.json packages/dashboard/package.json; do \
-        node -e 'const fs=require("fs"),f=process.argv[1],v=process.env.APP_VERSION;const j=JSON.parse(fs.readFileSync(f,"utf8"));j.version=v;fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n")' "$f"; \
-      done; \
+      node -e 'const fs=require("fs"),f=process.argv[1],v=process.env.APP_VERSION;const j=JSON.parse(fs.readFileSync(f,"utf8"));j.version=v;fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n")' packages/server/package.json; \
     fi
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 
@@ -69,6 +62,9 @@ COPY --from=build /app/packages/server/dist packages/server/dist
 COPY --from=build /app/packages/dashboard/dist packages/dashboard/dist
 # vendored legacy Hakuneko connectors (loaded dynamically at runtime)
 COPY --from=build /app/packages/core/vendor packages/core/vendor
+
+RUN mkdir -p /data && chown -R node:node /app /data
+USER node
 
 # all state (SQLite db, settings, downloads) lives under /data
 ENV DATA_DIR=/data

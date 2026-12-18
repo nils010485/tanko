@@ -331,7 +331,6 @@ export function EntryGridCard({ entry, state, handlers, menuRef, longPress, rise
                     coverUrl={entry.coverUrl}
                     className="absolute inset-0 h-full w-full"
                 />
-                {/* full-cover click target (pointer + keyboard): opens the series (or toggles selection) */}
                 <button
                     type="button"
                     title={entry.title}
@@ -341,7 +340,6 @@ export function EntryGridCard({ entry, state, handlers, menuRef, longPress, rise
                 />
                 <div className="pointer-events-none absolute left-2.5 top-2.5 flex flex-col items-start gap-1">{statusBadges(entry, t)}</div>
                 {coverCornerButton(entry, state, handlers, t)}
-                {/* scrim: title + stats overlaid on the cover */}
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-3.5 pb-2.5 pt-12">
                     <div className="line-clamp-2 font-display text-[15px] font-bold leading-snug text-white">{entry.title}</div>
                     <div className="mt-1 flex items-end justify-between gap-2">
@@ -353,7 +351,6 @@ export function EntryGridCard({ entry, state, handlers, menuRef, longPress, rise
                                 </span>
                             )}
                         </div>
-                        {/* primary actions overlaid on the cover: hover-revealed on desktop, always visible on touch */}
                         <div className="card-actions pointer-events-auto -mr-1 flex flex-none items-center gap-0.5">
                             {primaryActions(entry, state, handlers, t, state.view !== 'grid-compact')}
                         </div>

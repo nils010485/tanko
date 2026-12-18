@@ -1,11 +1,3 @@
-/**
- * Optional outbound proxy for every fetch() the server makes (sources,
- * downloads, covers, webhooks…): SOCKS5 (with or without auth), HTTP/HTTPS
- * CONNECT, and gost's multiplexed HTTP/2 tunnel.
- *
- * The active proxy is a module-level dispatcher that PATCH /api/settings swaps
- * live - no restart needed, and the next request picks up the new tunnel.
- */
 import { once } from 'node:events';
 import http from 'node:http';
 import http2 from 'node:http2';

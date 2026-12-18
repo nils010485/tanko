@@ -57,6 +57,15 @@ interface MangadexAtHomeResponse {
     chapter?: { hash?: string; data?: string[]; dataSaver?: string[] };
 }
 
+function isMangadexHost(hostname: string): boolean {
+    const host = hostname.toLowerCase();
+    return host === 'mangadex.org' || host.endsWith('.mangadex.org') || host === 'mangadex.network' || host.endsWith('.mangadex.network');
+}
+
+function safeAtHomeSegment(value: string): boolean {
+    return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) && !value.includes('..');
+}
+
 export class MangaDexConnector implements SourceAdapter {
     readonly kind = 'native' as const;
     readonly id = 'mangadex';
@@ -192,7 +201,16 @@ export class MangaDexConnector implements SourceAdapter {
         if (!baseUrl || !hash || files.length === 0) {
             throw new SourceError(`No pages for chapter ${chapter.id} on MangaDex`, this.id);
         }
-        return files.map(file => `${baseUrl}/${quality}/${hash}/${file}`);
+        let base: URL;
+        try {
+            base = new URL(baseUrl);
+        } catch {
+            throw new SourceError(`Invalid MangaDex page host: ${baseUrl}`, this.id);
+        }
+        if (base.protocol !== 'https:' || !isMangadexHost(base.hostname) || !safeAtHomeSegment(hash) || !files.every(safeAtHomeSegment)) {
+            throw new SourceError(`Invalid MangaDex page host: ${baseUrl}`, this.id);
+        }
+        return files.map(file => `${base.href.replace(/\/+$/, '')}/${quality}/${hash}/${file}`);
     }
 
     async checkHealth(): Promise<HealthResult> {

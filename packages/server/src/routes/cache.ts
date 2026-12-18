@@ -1,7 +1,3 @@
-/**
- * Internal cache maintenance: clears the SQLite source-data cache (catalogs,
- * chapter lists, search results) from the dashboard maintenance tools.
- */
 import type { FastifyInstance } from 'fastify';
 import type { CacheStore } from '../cache/cache.js';
 

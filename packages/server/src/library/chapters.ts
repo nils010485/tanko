@@ -17,7 +17,7 @@ import { withTimeout } from '../util/timeout.js';
 import type { StoreContext } from './context.js';
 import { getEntryRow } from './context.js';
 import type { ChapterRow, EntryRow } from './rows.js';
-import { SQL_INSERT_CHAPTER_FULL, SQL_INSERT_NEW_CHAPTER } from './rows.js';
+import { jobChapterNotLostSql, jobEntryActiveSql, SQL_INSERT_CHAPTER_FULL, SQL_INSERT_NEW_CHAPTER } from './rows.js';
 
 /** Databases whose download_jobs table has been seen (the table is created by
  *  DownloadQueue, possibly after the store - cached once found). */
@@ -56,6 +56,13 @@ export async function checkForNewChapters(ctx: StoreContext, entryId: number): P
     );
     const now = new Date().toISOString();
     return ctx.db.transaction(() => {
+        // the listing fetch was awaited: the entry may have been removed or
+        // migrated to another source meanwhile - the stale listing must not
+        // write chapters into the new state
+        const current = getEntryRow(ctx, entryId);
+        if (!current || current.source_id !== row.source_id || current.manga_id !== row.manga_id) {
+            return { fresh: [], usableSeen: 0 };
+        }
         const insert = ctx.db.db.prepare(SQL_INSERT_NEW_CHAPTER);
         const fresh: ChapterRow[] = [];
         const rows = ctx.q.all<ChapterRow>('SELECT * FROM library_chapters WHERE entry_id = ?', entryId);
@@ -93,6 +100,10 @@ export async function checkForNewChapters(ctx: StoreContext, entryId: number): P
         }).length;
         const reidentified = unknown.length >= 6 && matched >= unknown.length * 0.9;
         const absorb = ctx.db.db.prepare('UPDATE library_chapters SET chapter_id = ?, title = ?, language = ? WHERE entry_id = ? AND id = ?');
+        const absorbJobs = jobsTableExists(ctx)
+            ? ctx.db.db.prepare('UPDATE download_jobs SET chapter_id = ? WHERE entry_id = ? AND chapter_id = ?')
+            : undefined;
+        const absorbHistory = ctx.db.db.prepare('UPDATE chapter_history SET chapter_id = ? WHERE entry_id = ? AND chapter_id = ?');
         let usableSeen = 0;
         for (const chapter of chapters) {
             if (!chapterAllowed(chapter.language, preferred)) {
@@ -104,6 +115,8 @@ export async function checkForNewChapters(ctx: StoreContext, entryId: number): P
                 const candidate = byNumber.get(number);
                 if (candidate && (candidate.chapter_id.startsWith('local:') || reidentified)) {
                     absorb.run(chapter.id, chapter.title, chapter.language || null, entryId, candidate.id);
+                    absorbJobs?.run(chapter.id, entryId, candidate.chapter_id);
+                    absorbHistory.run(chapter.id, entryId, candidate.chapter_id);
                     byNumber.delete(number);
                     continue;
                 }
@@ -273,12 +286,7 @@ export function markChaptersQueued(ctx: StoreContext, entryId: number, chapterId
  *  status (e.g. 'missing' for a monitor-only backlog) so it does not
  *  surface as 'new'; rows that moved on in the meantime are left alone. */
 export function revertCancelledChapter(ctx: StoreContext, entryId: number, chapterId: string): void {
-    ctx.db.db
-        .prepare(
-            `UPDATE library_chapters SET status = COALESCE(prev_status, 'new'), prev_status = NULL
-             WHERE entry_id = ? AND chapter_id = ? AND status = 'queued'`
-        )
-        .run(entryId, chapterId);
+    revertClearedChapters(ctx, [{ entryId, chapterId }]);
 }
 
 /** Bulk variant of revertCancelledChapter for cleared queues: restores every
@@ -313,7 +321,7 @@ export function markChapter(
     );
     ctx.db.db
         .prepare(
-            "UPDATE library_chapters SET status = ?, path = ?, downloaded_at = ? WHERE entry_id = ? AND chapter_id = ? AND (status <> 'lost' OR ? <> 'failed')"
+            "UPDATE library_chapters SET status = ?, path = COALESCE(?, path), downloaded_at = ? WHERE entry_id = ? AND chapter_id = ? AND (status <> 'lost' OR ? <> 'failed')"
         )
         .run(status, filePath || null, status === 'downloaded' ? new Date().toISOString() : null, entryId, chapterId, status);
     // history records actual transitions only: the lost-guard above can
@@ -357,11 +365,11 @@ export function listChapters(ctx: StoreContext, entryId: number): LibraryChapter
                 EXISTS(SELECT 1 FROM download_jobs j
                        WHERE j.entry_id = c.entry_id AND j.chapter_id = c.chapter_id
                          AND j.status = 'failed' AND j.auto_retries >= ${AUTO_RETRY_MAX}
-                         AND EXISTS(SELECT 1 FROM library l WHERE l.id = j.entry_id AND l.source_id = j.source_id AND l.hidden = 0 AND l.paused = 0)) AS retry_exhausted,
+                         AND ${jobEntryActiveSql('j')}) AS retry_exhausted,
                 EXISTS(SELECT 1 FROM download_jobs j
                        WHERE j.entry_id = c.entry_id AND j.chapter_id = c.chapter_id
-                         AND j.status = 'failed' AND c.status <> 'lost'
-                         AND EXISTS(SELECT 1 FROM library l WHERE l.id = j.entry_id AND l.source_id = j.source_id AND l.hidden = 0 AND l.paused = 0)) AS retry_planned`
+                         AND j.status = 'failed' AND ${jobChapterNotLostSql('j')}
+                         AND ${jobEntryActiveSql('j')}) AS retry_planned`
         : ', 0 AS retry_exhausted, 0 AS retry_planned';
     const rows = ctx.q.all<ChapterRow & { history_count: number; retry_exhausted: number; retry_planned: number }>(
         `SELECT c.*,

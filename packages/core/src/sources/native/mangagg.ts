@@ -25,7 +25,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { errorMessage, SourceError } from '../types.js';
-import { checkHealthViaProbe, pinToOrigin } from './http.js';
+import { checkHealthViaProbe, fetchWithTimeout, pinToOrigin } from './http.js';
 
 const BASE = 'https://mangagg.com';
 
@@ -51,7 +51,7 @@ export class MangaGGConnector implements SourceAdapter {
         let body = '';
         let ok = false;
         try {
-            const response = await fetch(url, {
+            const response = await fetchWithTimeout(url, {
                 headers: { 'user-agent': randomUserAgent(), accept: 'text/html,application/xhtml+xml,*/*', 'accept-language': 'en,*;q=0.5' },
                 redirect: 'follow'
             });
@@ -82,7 +82,7 @@ export class MangaGGConnector implements SourceAdapter {
             body: ''
         };
         try {
-            const response = await fetch(url, {
+            const response = await fetchWithTimeout(url, {
                 ...init,
                 headers: { 'user-agent': randomUserAgent(), accept: '*/*', ...init.headers }
             });
@@ -174,7 +174,9 @@ export class MangaGGConnector implements SourceAdapter {
 
     /** Image hosts (s2/s4.mangagg.com) sit behind the same Cloudflare wall. */
     async fetchPageImage(url: string): Promise<{ mime: string; data: Uint8Array }> {
-        const response = await fetch(url, { headers: { 'user-agent': randomUserAgent(), referer: `${BASE}/`, accept: 'image/*,*/*' } }).catch(() => undefined);
+        const response = await fetchWithTimeout(url, { headers: { 'user-agent': randomUserAgent(), referer: `${BASE}/`, accept: 'image/*,*/*' } }).catch(
+            () => undefined
+        );
         if (response?.ok) {
             return {
                 mime: response.headers.get('content-type')?.split(';')[0] || 'image/jpeg',

@@ -299,7 +299,6 @@ export class SourceHealthService {
         return [...due, ...untested.slice(0, quota - due.length)];
     }
 
-    /** Hide every source whose last health check failed. Returns the count. */
     hideBroken(): number {
         const result = this.opts.db.db
             .prepare(
@@ -316,7 +315,6 @@ export class SourceHealthService {
         this.opts.db.db.prepare('DELETE FROM source_flags').run();
     }
 
-    /** Set of currently hidden source ids. */
     getHiddenSet(): Set<string> {
         const rows = this.opts.db.db.prepare('SELECT source_id FROM source_flags WHERE hidden = 1').all() as Array<{ source_id: string }>;
         return new Set(rows.map(row => row.source_id));

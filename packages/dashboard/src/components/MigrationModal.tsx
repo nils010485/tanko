@@ -10,6 +10,7 @@ import type { LibraryEntryDto } from '@tanko/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/index.js';
 import { api } from '../lib/api.js';
+import { confirmMigrationSuggestion } from '../lib/entry-actions.js';
 import { useEscapeKey } from '../lib/hooks.js';
 import { Cover } from './Cover.js';
 import { IconAlert, IconCheck, IconChevronDown, IconUndo, IconX } from './icons.js';
@@ -87,25 +88,13 @@ export function MigrationModal({
         setBusy(value);
     }, []);
 
-    /** Confirm or dismiss one suggestion; returns whether it was applied. */
     const confirmSuggestion = useCallback(
-        async (entry: LibraryEntryDto, apply: boolean, silent = false): Promise<boolean> => {
-            try {
-                const result = await api.confirmRematch(entry.id, apply);
-                if (!silent) {
-                    if (apply) {
-                        toast.success(t('library.migratedKept', { title: entry.title, kept: result.kept ?? 0, total: result.total ?? 0 }));
-                    } else {
-                        toast.info(t('library.migrationDismissed', { title: entry.title }));
-                    }
-                }
-                return true;
-            } catch (error) {
-                toast.error((error as Error).message);
-                return false;
-            }
-        },
-        [t, toast]
+        (entry: LibraryEntryDto, apply: boolean, options?: { silent?: boolean; refresh?: boolean }): Promise<boolean> =>
+            confirmMigrationSuggestion({ t, toast, refreshLibrary: async () => onChanged() }, entry, apply, {
+                ...options,
+                dismissKey: 'library.migrationDismissed'
+            }),
+        [t, toast, onChanged]
     );
 
     const act = useCallback(
@@ -120,11 +109,10 @@ export function MigrationModal({
             if (await confirmSuggestion(entry, apply)) {
                 setResults(decided);
                 setIndex(nextPendingIndex(snapshot, decided, index));
-                onChanged();
             }
             lock(null);
         },
-        [snapshot, index, results, confirmSuggestion, lock, onChanged]
+        [snapshot, index, results, confirmSuggestion, lock]
     );
 
     const skip = useCallback(() => {
@@ -146,7 +134,7 @@ export function MigrationModal({
             if (decided[entry.id] || (entry.migrationSuggestion?.score ?? 0) < HIGH_SCORE) {
                 continue;
             }
-            if (!(await confirmSuggestion(entry, true, true))) {
+            if (!(await confirmSuggestion(entry, true, { silent: true, refresh: false }))) {
                 break;
             }
             decided[entry.id] = 'migrated';

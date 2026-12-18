@@ -39,6 +39,35 @@ const UNFOLLOW_STALE_DAYS = 120;
  *  source stay sequential so no site is hit in parallel). */
 const SOURCE_CHECK_CONCURRENCY = 6;
 
+/** Parse a strict boolean from an HTTP patch; undefined keeps the current value. */
+function strictBoolean(name: string, value: unknown, fallback: boolean): boolean {
+    if (value === undefined) {
+        return fallback;
+    }
+    if (typeof value === 'boolean') {
+        return value;
+    }
+    if (value === 'true') {
+        return true;
+    }
+    if (value === 'false') {
+        return false;
+    }
+    throw new Error(`${name} doit être un booléen`);
+}
+
+/** Reject a cron expression croner cannot schedule. */
+function assertValidCron(expression: unknown): asserts expression is string {
+    if (typeof expression !== 'string' || !expression.trim()) {
+        throw new Error('cron doit être une expression cron non vide');
+    }
+    try {
+        new Cron(expression).stop();
+    } catch (error) {
+        throw new Error(`Expression cron invalide : ${(error as Error).message}`);
+    }
+}
+
 export type { ScheduleSettings } from './settings.js';
 
 export class Scheduler {
@@ -94,19 +123,22 @@ export class Scheduler {
     }
 
     updateSettings(patch: Partial<Omit<ScheduleSettings, 'notifications'>> & { notifications?: Partial<NotificationSettings> }): ScheduleSettings {
+        const enabled = strictBoolean('enabled', patch.enabled, typeof this.settings.enabled === 'boolean' ? this.settings.enabled : true);
+        const autoUnfollow = strictBoolean(
+            'autoUnfollow',
+            patch.autoUnfollow,
+            typeof this.settings.autoUnfollow === 'boolean' ? this.settings.autoUnfollow : false
+        );
+        if (patch.cron !== undefined) {
+            assertValidCron(patch.cron);
+        }
         this.settings = {
             ...this.settings,
             ...patch,
+            enabled,
+            autoUnfollow,
             notifications: mergeNotificationSettings(this.settings.notifications, patch.notifications)
         };
-        // patch values can arrive untyped from HTTP clients: keep `enabled` a real boolean
-        if (typeof this.settings.enabled !== 'boolean') {
-            this.settings.enabled = true;
-        }
-        // same for the auto-unfollow toggle
-        if (typeof this.settings.autoUnfollow !== 'boolean') {
-            this.settings.autoUnfollow = false;
-        }
         saveSettings(this.opts.db, this.settings);
         this._startJob();
         this._publishStatus();

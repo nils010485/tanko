@@ -203,8 +203,9 @@ export default function Settings() {
             }
             if (restart) {
                 setUpdateMessage(t('settings.updatedRestarting', { n: info.connectorCount, diff: diffText }));
-                await waitForRestart();
-                location.reload();
+                if (await waitForRestart()) {
+                    location.reload();
+                }
                 return;
             }
             if (pack.error) {
@@ -224,14 +225,13 @@ export default function Settings() {
         }
     };
 
-    /** Wait for the server to restart: give it time to exit, then poll /health until it answers again. */
-    const waitForRestart = async () => {
+    const waitForRestart = async (): Promise<boolean> => {
         await sleep(3000);
         for (let attempt = 0; attempt < 30; attempt++) {
             try {
                 const response = await fetch('/health');
                 if (response.ok) {
-                    return;
+                    return true;
                 }
             } catch {
                 /* still restarting */
@@ -239,6 +239,7 @@ export default function Settings() {
             await sleep(2000);
         }
         setUpdateMessage(t('settings.unreachableAfterUpdate'));
+        return false;
     };
 
     if (!settings || !draft) {

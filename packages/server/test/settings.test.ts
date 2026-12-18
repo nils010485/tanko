@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Database } from '../src/db.js';
 import { DownloadQueue } from '../src/downloader/queue.js';
 import { readUiLanguage, registerSettingsRoutes } from '../src/routes/settings.js';
+import { applyProxy } from '../src/util/proxy.js';
 import { EventBus } from '../src/ws.js';
 
 let tmpDir: string;
@@ -34,6 +35,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+    await applyProxy({ enabled: false, url: '' });
     queue.stop();
     database.close();
     await app.close();
@@ -86,5 +88,49 @@ describe('settings: hide adult sources', () => {
     it('rejects a non-boolean value', async () => {
         const response = await app.inject({ method: 'PATCH', url: '/api/settings', payload: { hideAdultSources: 'yes' } });
         expect(response.statusCode).toBe(400);
+    });
+});
+
+describe('settings: bounds, proxy redaction and cache headers', () => {
+    it('rejects out-of-range queue bounds with 400', async () => {
+        for (const payload of [
+            { parallelSources: 0 },
+            { parallelSources: 17 },
+            { concurrencyPerSource: 0 },
+            { concurrencyPerSource: 33 },
+            { throttleMs: -1 },
+            { throttleMs: 60001 },
+            { parallelSources: 1.5 }
+        ]) {
+            const response = await app.inject({ method: 'PATCH', url: '/api/settings', payload });
+            expect(response.statusCode).toBe(400);
+        }
+        const ok = await app.inject({ method: 'PATCH', url: '/api/settings', payload: { parallelSources: 16, concurrencyPerSource: 32, throttleMs: 60000 } });
+        expect(ok.statusCode).toBe(200);
+    });
+
+    it('redacts proxy credentials, exposes hasAuth and keeps the stored URL', async () => {
+        const saved = await app.inject({
+            method: 'PATCH',
+            url: '/api/settings',
+            payload: { proxy: { enabled: false, url: 'socks5h://bot:s3cret@127.0.0.1:1080' } }
+        });
+        expect(saved.statusCode).toBe(200);
+        expect(saved.json().proxy.url).not.toContain('s3cret');
+        expect(saved.json().proxy.hasAuth).toBe(true);
+
+        const got = await app.inject({ method: 'GET', url: '/api/settings' });
+        expect(got.json().proxy.url).not.toContain('bot');
+        expect(got.json().proxy.hasAuth).toBe(true);
+
+        const echoed = await app.inject({
+            method: 'PATCH',
+            url: '/api/settings',
+            payload: { proxy: { enabled: false, url: saved.json().proxy.url } }
+        });
+        expect(echoed.statusCode).toBe(200);
+        expect(database.kvGet('proxy')).toContain('s3cret');
+        expect(got.headers['cache-control']).toBe('no-store');
+        expect(saved.headers['cache-control']).toBe('no-store');
     });
 });

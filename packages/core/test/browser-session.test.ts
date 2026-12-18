@@ -303,6 +303,20 @@ describe('per-origin backoff', () => {
     });
 });
 
+describe('disposeSessions', () => {
+    it('clears the negative solve cache so the next call retries immediately', async () => {
+        const origin = 'https://dispose.test';
+        vi.mocked(getBrowser).mockRejectedValue(new Error('No Chromium binary found'));
+        await expect(settle(browserFetch(origin, `${origin}/x`))).rejects.toThrow('No Chromium binary found');
+        await expect(browserFetch(origin, `${origin}/x`)).rejects.toThrow('challenge solve failed recently');
+
+        await disposeSessions();
+        vi.mocked(getBrowser).mockResolvedValue(fakeBrowser([makePage().page]).browser as never);
+        const recovered = await settle(browserFetch(origin, `${origin}/x`));
+        expect(recovered.body).toBe('page');
+    });
+});
+
 describe('withSession', () => {
     it.each(['Page crashed!', 'Execution context was destroyed.'])('evicts and retries once on "%s"', async message => {
         const origin = message.startsWith('Page') ? 'https://crash.test' : 'https://context.test';

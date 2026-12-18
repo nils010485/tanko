@@ -12,6 +12,20 @@ describe('normalizeLanguage', () => {
         expect(normalizeLanguage('pt-br')).toBe('pt');
         expect(normalizeLanguage('??')).toBeUndefined();
     });
+
+    it('anchors the ISO pattern so non-language tags produce nothing', () => {
+        for (const tag of ['high-quality', 'hentai', 'scanlation', 'comic', 'subbed', 'anime']) {
+            expect(normalizeLanguage(tag)).toBeUndefined();
+        }
+    });
+
+    it('maps non-ISO codes embedded in connectors to ISO 639-1', () => {
+        expect(normalizeLanguage('cn')).toBe('zh');
+        expect(normalizeLanguage('jp')).toBe('ja');
+        expect(normalizeLanguage('kr')).toBe('ko');
+        expect(normalizeLanguage('in')).toBe('id');
+        expect(normalizeLanguage('ae')).toBe('ar');
+    });
 });
 
 describe('sourceUsable', () => {
@@ -23,6 +37,11 @@ describe('sourceUsable', () => {
     it('a single-language source must match a preferred language', () => {
         expect(sourceUsable(['french'], ['en'])).toBe(false);
         expect(sourceUsable(['french'], ['en', 'fr'])).toBe(true);
+    });
+
+    it('non-language tags no longer leak a bogus language prefix', () => {
+        expect(sourceUsable(['manga', 'high-quality', 'english', 'scanlation'], ['hi'])).toBe(false);
+        expect(sourceUsable(['manga', 'high-quality', 'english', 'scanlation'], ['en'])).toBe(true);
     });
 });
 
@@ -48,6 +67,11 @@ describe('chapterAllowed', () => {
         expect(chapterAllowed('pt-br', ['pt'])).toBe(true);
         expect(chapterAllowed('pl', ['en'])).toBe(false);
     });
+
+    it('treats the mangatoon [cn] language as zh', () => {
+        expect(chapterAllowed('cn', ['zh'])).toBe(true);
+        expect(chapterAllowed('cn', ['en'])).toBe(false);
+    });
 });
 
 describe('mangaLanguagesAllowed', () => {
@@ -55,6 +79,11 @@ describe('mangaLanguagesAllowed', () => {
         expect(mangaLanguagesAllowed(undefined, ['en'])).toBe(true);
         expect(mangaLanguagesAllowed([], ['en'])).toBe(true);
         expect(mangaLanguagesAllowed(['fr'], [])).toBe(true);
+    });
+
+    it('treats the mangatoon [cn] code as zh against a zh preference', () => {
+        expect(mangaLanguagesAllowed(['cn'], ['zh'])).toBe(true);
+        expect(mangaLanguagesAllowed(['cn'], ['en'])).toBe(false);
     });
 
     it('requires an intersection otherwise (regional codes normalize)', () => {

@@ -49,7 +49,7 @@ const patch = (proxy: Partial<ProxySettingsDto>) => app.inject({ method: 'PATCH'
 describe('proxy settings', () => {
     it('defaults to a direct connection', async () => {
         const body = (await app.inject({ method: 'GET', url: '/api/settings' })).json();
-        expect(body.proxy).toEqual({ enabled: false, url: '' });
+        expect(body.proxy).toEqual({ enabled: false, url: '', hasAuth: false });
     });
 
     it('rejects a URL it cannot parse, and keeps the previous value', async () => {
@@ -68,7 +68,7 @@ describe('proxy settings', () => {
     it('persists the proxy and activates it live', async () => {
         const accepted = await patch({ enabled: true, url: ' socks5h://bot:s3cret@127.0.0.1:1080 ' });
         expect(accepted.statusCode).toBe(200);
-        expect(accepted.json().proxy).toEqual({ enabled: true, url: 'socks5h://bot:s3cret@127.0.0.1:1080' });
+        expect(accepted.json().proxy).toEqual({ enabled: true, url: 'socks5h://***@127.0.0.1:1080', hasAuth: true });
         expect(readProxySettings(database).enabled).toBe(true);
         expect(activeProxy()).toBe('socks5h://bot:s3cret@127.0.0.1:1080');
     });

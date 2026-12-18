@@ -9,7 +9,7 @@ import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { SourceError } from '../types.js';
-import { absoluteUrl, checkHealthViaSearch, fetchNativeText, noPagesError, pinToOrigin } from './http.js';
+import { absoluteUrl, checkHealthViaSearch, fetchNativeText, fetchWithTimeout, noPagesError, pinToOrigin } from './http.js';
 
 /** Archive pages scanned for a local (client-side) title search. */
 const SEARCH_PAGES = 5;
@@ -109,7 +109,7 @@ export class BlackArmyConnector implements SourceAdapter {
         form.append('nonce', nonce);
         let response: Response | undefined;
         try {
-            response = await fetch(`${this.base}/wp-admin/admin-ajax.php`, {
+            response = await fetchWithTimeout(`${this.base}/wp-admin/admin-ajax.php`, {
                 method: 'POST',
                 headers: { 'user-agent': randomUserAgent(), referer: chapterUrl, 'x-requested-with': 'XMLHttpRequest' },
                 body: form

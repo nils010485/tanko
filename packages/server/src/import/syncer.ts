@@ -83,7 +83,6 @@ async function syncSeries(
     sourceChapters: number;
     mode: 'number' | 'ordinal';
     entryId: number;
-    reused?: boolean;
 }> {
     const { source_id: sourceId, manga_id: mangaId, manga_title: mangaTitle } = series;
     if (!sourceId || !mangaId || !mangaTitle) {
@@ -105,8 +104,7 @@ async function syncSeries(
             localChapters: local.total,
             sourceChapters: ctx.store.listChapters(existing.id).length,
             mode: 'number' as const,
-            entryId: existing.id,
-            reused: true
+            entryId: existing.id
         };
     }
     const source = await ctx.registry.get(sourceId);
