@@ -86,14 +86,15 @@ gitops:bump:
     - apk add --no-cache git curl jq
     # arcane.angel est servi par le CA interne : le root (variable CI de type fichier) entre dans le bundle de curl.
     - cat "$INTERNAL_CA" >> /etc/ssl/certs/ca-certificates.crt
-    - 'git -c http.extraHeader="Authorization: Bearer ${GITOPS_PUSH_TOKEN}" clone -q --depth 50 "https://gitlab.begou.dev/root/tanko.git" repo'
+    - 'AUTH=$(printf "oauth2:%s" "$GITOPS_PUSH_TOKEN" | base64 | tr -d "\n")'
+    - 'git -c "http.extraHeader=Authorization: Basic $AUTH" clone -q --depth 50 "https://gitlab.begou.dev/root/tanko.git" repo'
     - cd repo
     - git config user.name "gitlab-ci"
     - git config user.email "ci@begou.dev"
     - |
         sed -i "s#image: registry.begou.dev/root/tanko:.*#image: registry.begou.dev/root/tanko:${CI_COMMIT_TAG}#" compose.yaml
     - git diff --quiet && git diff --cached --quiet || git commit -am "deploy(tanko) ${CI_COMMIT_TAG} [skip ci]"
-    - 'git -c http.extraHeader="Authorization: Bearer ${GITOPS_PUSH_TOKEN}" push -q origin HEAD:main'
+    - 'git -c "http.extraHeader=Authorization: Basic $AUTH" push -q origin HEAD:main'
     - curl -fsS -X POST "https://arcane.angel/api/webhooks/trigger/${ARCANE_WEBHOOK_TANKO}"
     - |
         if [ -n "${ARCANE_API_KEY:-}" ]; then
