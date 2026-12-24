@@ -11,6 +11,7 @@ describe('infra configuration hardening', () => {
         const compose = read('compose.yaml');
         expect(compose).toMatch(/^ +image: registry\.begou\.dev\/root\/tanko:v\d+\.\d+\.\d+$/m);
         expect(compose).toContain('init-permissions:\n        condition: service_completed_successfully');
+        expect(compose).toContain('    init: true');
         expect(compose).toContain(`OIDC_CLIENT_SECRET: \${OIDC_CLIENT_SECRET:?OIDC_CLIENT_SECRET is required}`);
         for (const dead of ['CHAPTER_FORMAT', 'DOWNLOAD_CONCURRENCY', 'DOWNLOAD_THROTTLE_MS', 'PREFERRED_LANGUAGES']) {
             expect(compose).not.toContain(dead);

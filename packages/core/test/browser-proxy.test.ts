@@ -5,6 +5,9 @@
  * where the flags are visible, then the plain-headless fallback.
  */
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -53,7 +56,11 @@ function stealthBrowser() {
 const launchOptions = (call = 0): LaunchOptions => realBrowser.connect.mock.calls[call][0] as LaunchOptions;
 const pkillCalls = () => vi.mocked(execFile).mock.calls.filter(call => call[0] === 'pkill');
 
+let tmp: string;
+
 beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tanko-proxy-test-'));
+    vi.stubEnv('TMPDIR', tmp);
     realBrowser.connect.mockReset();
     vi.mocked(puppeteer.launch).mockReset();
     vi.mocked(execFile).mockClear();
@@ -63,6 +70,8 @@ beforeEach(() => {
 afterEach(async () => {
     await setBrowserProxy(undefined);
     await closeBrowser();
+    vi.unstubAllEnvs();
+    fs.rmSync(tmp, { recursive: true, force: true });
     vi.restoreAllMocks();
 });
 

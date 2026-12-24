@@ -8,7 +8,9 @@
  * Enabled whenever a Chromium binary is detected - the Docker image ships one.
  */
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { Browser, Page } from 'puppeteer-core';
 
 /** External Chrome/Chromium exposing CDP (e.g. a podman container publishing
@@ -208,8 +210,47 @@ function killOrphanedLaunch(): Promise<void> {
         return Promise.resolve();
     }
     return new Promise(resolve => {
-        execFile('pkill', ['-f', 'user-data-dir=/tmp/lighthouse.'], () => resolve());
+        execFile('pkill', ['-f', 'user-data-dir=/tmp/lighthouse.'], () => {
+            removeStaleLaunchProfiles();
+            resolve();
+        });
     });
+}
+
+function isAlive(pid: number): boolean {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function removeStaleLaunchProfiles(): void {
+    for (const entry of readdirSync(tmpdir())) {
+        if (!entry.startsWith('lighthouse.')) {
+            continue;
+        }
+        const dir = path.join(tmpdir(), entry);
+        const pidFile = path.join(dir, 'chrome.pid');
+        const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : Number.NaN;
+        if (Number.isInteger(pid) && pid > 0 && isAlive(pid)) {
+            continue;
+        }
+        rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+function releaseStartedDisplay(previous: string | undefined): void {
+    const started = process.env.DISPLAY;
+    if (previous === undefined) {
+        delete process.env.DISPLAY;
+    } else {
+        process.env.DISPLAY = previous;
+    }
+    if (started && started !== previous) {
+        execFile('pkill', ['-f', `Xvfb ${started} `], () => undefined);
+    }
 }
 
 function proxyLaunchOptions(): { flag?: string; credentials?: { username: string; password: string } } {
@@ -278,6 +319,8 @@ async function launch(): Promise<Browser> {
     // auto-solves Cloudflare Turnstile challenges; it spawns its own Xvfb on
     // Linux when available (apt install xvfb / see Dockerfile). Optional
     // dependency -> fall back to plain puppeteer-core headless when absent.
+    const displayBefore = process.env.DISPLAY;
+    process.env.REBROWSER_PATCHES_RUNTIME_FIX_MODE ||= 'alwaysIsolated';
     try {
         const { connect } = await import('puppeteer-real-browser');
         const { browser, page } = await connect({
@@ -295,6 +338,7 @@ async function launch(): Promise<Browser> {
         // not installed (npm i --omit=optional) or launch failed: its Chrome is
         // orphaned (the connection that would own it never happened)
         await killOrphanedLaunch();
+        releaseStartedDisplay(displayBefore);
         console.warn('[browser] puppeteer-real-browser unavailable, falling back to plain headless (Turnstile auto-solve lost):', (error as Error).message);
     }
     // dynamic import so the dependency is only loaded when actually used

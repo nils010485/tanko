@@ -1,19 +1,30 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const childProcess = vi.hoisted(() => ({ execFile: vi.fn() }));
-const fileSystem = vi.hoisted(() => ({ existsSync: vi.fn((path: string) => path === '/usr/bin/chromium') }));
+const fileSystem = vi.hoisted(() => ({ existsSync: vi.fn(), realExistsSync: undefined as undefined | ((target: string) => boolean) }));
 const realBrowser = vi.hoisted(() => ({ connect: vi.fn() }));
+const puppeteer = vi.hoisted(() => ({ connect: vi.fn(), launch: vi.fn() }));
 
 vi.hoisted(() => {
     delete process.env.TANKO_BROWSER_URL;
     delete process.env.TANKO_BROWSER_NO_SANDBOX;
+    delete process.env.REBROWSER_PATCHES_RUNTIME_FIX_MODE;
 });
-vi.mock('node:fs', async importOriginal => ({ ...(await importOriginal<typeof import('node:fs')>()), existsSync: fileSystem.existsSync }));
+vi.mock('node:fs', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs')>();
+    fileSystem.realExistsSync = actual.existsSync;
+    return { ...actual, existsSync: fileSystem.existsSync };
+});
 vi.mock('node:child_process', async importOriginal => ({ ...(await importOriginal<typeof import('node:child_process')>()), execFile: childProcess.execFile }));
-vi.mock('puppeteer-core', () => ({ default: { connect: vi.fn(), launch: vi.fn() } }));
+vi.mock('puppeteer-core', () => ({ default: puppeteer }));
 vi.mock('puppeteer-real-browser', () => ({ connect: realBrowser.connect }));
 
 type ProbeOutcome = 'starts' | 'no-sandbox' | 'never';
+
+const LAUNCH_LOST = 'Failed to fetch browser webSocket URL from http://127.0.0.1:41091/json/version: fetch failed';
 
 function sandboxError(): Error {
     return new Error(
@@ -40,24 +51,45 @@ function stealthBrowser(): void {
     }));
 }
 
+function lostStealthBrowser(display: string): void {
+    realBrowser.connect.mockImplementation(async () => {
+        process.env.DISPLAY = display;
+        throw new Error(LAUNCH_LOST);
+    });
+    puppeteer.launch.mockResolvedValue({ connected: true, newPage: vi.fn(), close: vi.fn(async () => undefined) } as never);
+}
+
 const launchFlags = (call = 0): string[] => realBrowser.connect.mock.calls[call][0].customConfig.chromeFlags;
 const chromiumProbes = (): string[][] => childProcess.execFile.mock.calls.filter(call => call[0] === '/usr/bin/chromium').map(call => call[1]);
+const pkills = (): string[][] => childProcess.execFile.mock.calls.filter(call => call[0] === 'pkill').map(call => call[1]);
+
+let tmp: string;
+
+beforeEach(() => {
+    vi.resetModules();
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tanko-browser-test-'));
+    vi.stubEnv('TMPDIR', tmp);
+    delete process.env.DISPLAY;
+    fileSystem.existsSync.mockImplementation((target: string) =>
+        target.startsWith('/usr/bin/') ? target === '/usr/bin/chromium' : !!fileSystem.realExistsSync?.(target)
+    );
+    childProcess.execFile.mockReset();
+    realBrowser.connect.mockReset();
+    puppeteer.launch.mockReset();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(process, 'getuid').mockReturnValue(1000);
+});
+
+afterEach(() => {
+    delete process.env.DISPLAY;
+    delete process.env.REBROWSER_PATCHES_RUNTIME_FIX_MODE;
+    vi.unstubAllEnvs();
+    fs.rmSync(tmp, { recursive: true, force: true });
+    vi.restoreAllMocks();
+});
 
 describe('chromium sandbox decision', () => {
-    beforeEach(() => {
-        vi.resetModules();
-        childProcess.execFile.mockReset();
-        realBrowser.connect.mockReset();
-        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        vi.spyOn(console, 'log').mockImplementation(() => undefined);
-        vi.spyOn(process, 'getuid').mockReturnValue(1000);
-    });
-
-    afterEach(() => {
-        delete process.env.TANKO_BROWSER_NO_SANDBOX;
-        vi.restoreAllMocks();
-    });
-
     it('keeps the sandbox when chromium starts with it', async () => {
         chromium('starts');
         stealthBrowser();
@@ -79,7 +111,7 @@ describe('chromium sandbox decision', () => {
     });
 
     it('skips the probe for TANKO_BROWSER_NO_SANDBOX=1', async () => {
-        process.env.TANKO_BROWSER_NO_SANDBOX = '1';
+        vi.stubEnv('TANKO_BROWSER_NO_SANDBOX', '1');
         chromium('never');
         stealthBrowser();
         const browser = await import('../src/shims/browser.js');
@@ -106,5 +138,63 @@ describe('chromium sandbox decision', () => {
         expect(chromiumProbes()).toHaveLength(2);
         expect(status).toMatchObject({ enabled: true, backend: 'none', sandbox: false, error: undefined });
         expect(console.log).toHaveBeenCalledWith('[browser] chromium ready: /usr/bin/chromium (sandbox: off)');
+    });
+});
+
+describe('stealth launch cleanup', () => {
+    it('kills the Xvfb a failed launch started and restores DISPLAY', async () => {
+        chromium('starts');
+        lostStealthBrowser(':4100');
+        const browser = await import('../src/shims/browser.js');
+        await browser.getBrowser();
+        expect(puppeteer.launch).toHaveBeenCalledTimes(1);
+        expect(process.env.DISPLAY).toBeUndefined();
+        expect(pkills()).toContainEqual(['-f', 'Xvfb :4100 ']);
+    });
+
+    it('puts back the DISPLAY that was set before the launch', async () => {
+        chromium('starts');
+        lostStealthBrowser(':4100');
+        process.env.DISPLAY = ':0';
+        const browser = await import('../src/shims/browser.js');
+        await browser.getBrowser();
+        expect(process.env.DISPLAY).toBe(':0');
+        expect(pkills()).toContainEqual(['-f', 'Xvfb :4100 ']);
+    });
+
+    it('removes only the chrome-launcher profiles of dead Chromes', async () => {
+        chromium('starts');
+        lostStealthBrowser(':4100');
+        const profile = (name: string, pid?: number) => {
+            const dir = path.join(tmp, `lighthouse.${name}`);
+            fs.mkdirSync(dir);
+            if (pid !== undefined) {
+                fs.writeFileSync(path.join(dir, 'chrome.pid'), String(pid));
+            }
+            return dir;
+        };
+        const dead = profile('dead', 4_194_305);
+        const alive = profile('alive', process.pid);
+        const empty = profile('empty');
+        const unrelated = path.join(tmp, 'lighthouse-not-a-profile');
+        fs.mkdirSync(unrelated);
+        const browser = await import('../src/shims/browser.js');
+        await browser.getBrowser();
+        expect(fs.existsSync(dead)).toBe(false);
+        expect(fs.existsSync(empty)).toBe(false);
+        expect(fs.existsSync(alive)).toBe(true);
+        expect(fs.existsSync(unrelated)).toBe(true);
+    });
+
+    it('evaluates in the isolated world unless the operator chose otherwise', async () => {
+        chromium('starts');
+        stealthBrowser();
+        const browser = await import('../src/shims/browser.js');
+        await browser.getBrowser();
+        expect(process.env.REBROWSER_PATCHES_RUNTIME_FIX_MODE).toBe('alwaysIsolated');
+        await browser.closeBrowser();
+        vi.stubEnv('REBROWSER_PATCHES_RUNTIME_FIX_MODE', 'addBinding');
+        await browser.getBrowser();
+        expect(process.env.REBROWSER_PATCHES_RUNTIME_FIX_MODE).toBe('addBinding');
     });
 });

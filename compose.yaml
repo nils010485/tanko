@@ -44,6 +44,7 @@ services:
         condition: service_completed_successfully
     container_name: tanko
     restart: unless-stopped
+    init: true
     ports:
       - "127.0.0.1:${TANKO_PORT:-8080}:8080"
     environment:
