@@ -8,8 +8,8 @@ export {
     loadConnectors,
     VENDOR_PATH
 } from './engine.js';
-export type { BrowserProxy } from './shims/browser.js';
-export { closeBrowser, isAntiBotShell, setBrowserProxy } from './shims/browser.js';
+export type { BrowserProxy, BrowserStatus } from './shims/browser.js';
+export { browserStatus, checkBrowser, closeBrowser, isAntiBotShell, setBrowserProxy } from './shims/browser.js';
 export { HeadlessRequest, HostGate, randomUserAgent, retryAfterMs } from './shims/request.js';
 export { createComicInfoXML } from './shims/storage.js';
 export { LegacySourceAdapter } from './sources/legacy-adapter.js';

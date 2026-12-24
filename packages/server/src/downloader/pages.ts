@@ -97,6 +97,19 @@ export async function getPageListWithRetries(
     throw new Error(`Failed to get page list: ${String((lastError as Error)?.message || lastError)}`);
 }
 
+export function describeNonImagePage(page: { mime: string; data: Uint8Array }): string {
+    const details = `${page.mime}, ${page.data.length} bytes`;
+    const head = new TextDecoder().decode(page.data.subarray(0, 8192));
+    if (/just a moment|cdn-cgi\/challenge-platform|cf-chl-|challenges\.cloudflare\.com/i.test(head)) {
+        return `Cloudflare challenge instead of an image (${details}): the image host wants a browser session`;
+    }
+    if (/cloudflare/i.test(head) && /you have been blocked|attention required|error code 10\d\d|cf-error-code/i.test(head)) {
+        return `Cloudflare block page instead of an image (${details}): the image host's WAF or anti-hotlink rule rejected the request`;
+    }
+    const title = head.match(/<title[^>]*>([^<]{0,120})/i)?.[1]?.trim();
+    return `non-image page (${details})${title ? `: ${title}` : ''}`;
+}
+
 export async function fetchPageWithRetries(url: string, source: SourceAdapter, gate: DomainGate): Promise<{ mime: string; data: Uint8Array }> {
     let lastError: unknown;
     for (let attempt = 0; attempt < PAGE_ATTEMPTS; attempt++) {
@@ -107,7 +120,7 @@ export async function fetchPageWithRetries(url: string, source: SourceAdapter, g
             // page, cloudflare challenge, JSON error) must not end up in the
             // chapter: treat it as a failure so the retry/backoff kicks in
             if (!page.mime.toLowerCase().startsWith('image/')) {
-                throw new Error(`non-image page (${page.mime}, ${page.data.length} bytes)`);
+                throw new Error(describeNonImagePage(page));
             }
             return page;
         } catch (error) {

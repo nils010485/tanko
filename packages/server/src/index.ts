@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket, { type WebSocket } from '@fastify/websocket';
-import { createEngine, loadConnectors, SourceRegistry } from '@tanko/core';
+import { checkBrowser, createEngine, loadConnectors, SourceRegistry } from '@tanko/core';
 import type { DownloadJobDto, DownloadStatus } from '@tanko/shared';
 import Fastify from 'fastify';
 import { JobRunner } from './activity/jobs.js';
@@ -89,6 +89,7 @@ console.log(`[server] outbound proxy: ${maskProxyUrl(activeProxy() ?? undefined)
 await createEngine({ dataDirectory: config.dataDirectory });
 const { connectors, failures } = await loadConnectors();
 console.log(`[engine] loaded ${connectors.length} connectors (${failures} failed)`);
+await checkBrowser();
 
 const events = new EventBus();
 

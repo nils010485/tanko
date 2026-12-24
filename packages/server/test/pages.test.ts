@@ -9,7 +9,7 @@
 import { LegacySourceAdapter, NOT_IN_BROWSER_MODE, type SourceAdapter, SourceError } from '@tanko/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CachedSourceAdapter } from '../src/cache/cached-adapter.js';
-import { fetchPageWithRetries } from '../src/downloader/pages.js';
+import { describeNonImagePage, fetchPageWithRetries } from '../src/downloader/pages.js';
 import { DomainGate } from '../src/downloader/rate-limiter.js';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
@@ -95,5 +95,30 @@ describe('fetchPageWithRetries fallback contract', () => {
         expect(page.mime).toBe('image/png');
         expect(engineFetch).toHaveBeenCalledTimes(1);
         expect(rawFetch).not.toHaveBeenCalled();
+    });
+});
+
+describe('describeNonImagePage', () => {
+    const page = (html: string) => ({ mime: 'text/html;charset=utf-8', data: new TextEncoder().encode(html) });
+
+    it('names a Cloudflare block page and its likely cause', () => {
+        const blocked = page('<title>Attention Required! | Cloudflare</title><h1>Sorry, you have been blocked</h1>');
+        expect(describeNonImagePage(blocked)).toBe(
+            `Cloudflare block page instead of an image (text/html;charset=utf-8, ${blocked.data.length} bytes): the image host's WAF or anti-hotlink rule rejected the request`
+        );
+    });
+
+    it('names a Cloudflare challenge', () => {
+        expect(describeNonImagePage(page('<title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/x"></script>'))).toContain(
+            'Cloudflare challenge instead of an image'
+        );
+    });
+
+    it('keeps the title of any other HTML error page', () => {
+        const missing = page('<html><head><title>404 Not Found</title></head></html>');
+        expect(describeNonImagePage(missing)).toBe(`non-image page (text/html;charset=utf-8, ${missing.data.length} bytes): 404 Not Found`);
+        expect(describeNonImagePage({ mime: 'application/json', data: new TextEncoder().encode('{"error":1}') })).toBe(
+            'non-image page (application/json, 11 bytes)'
+        );
     });
 });

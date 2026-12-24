@@ -35,7 +35,6 @@ describe('infra configuration hardening', () => {
         const dockerfile = read('Dockerfile');
         expect(dockerfile).toContain('RUN mkdir -p /data && chown -R node:node /app /data');
         expect(dockerfile).toContain('USER node');
-        expect(dockerfile).toContain('ENV TANKO_BROWSER_NO_SANDBOX=1');
         expect(dockerfile).not.toContain('ENV APP_VERSION');
         expect(dockerfile.match(/for f in package\.json packages\/shared/g)).toHaveLength(1);
         expect(dockerfile).toContain('fs.writeFileSync(f,JSON.stringify(j,null,2)+"\\n")\' packages/server/package.json');

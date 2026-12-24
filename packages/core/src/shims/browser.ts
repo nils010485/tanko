@@ -35,6 +35,84 @@ export function browserBackend(): BrowserBackend {
     return browserEnabled() ? activeBackend : 'none';
 }
 
+export interface BrowserStatus {
+    enabled: boolean;
+    backend: BrowserBackend;
+    sandbox: boolean | null;
+    error?: string;
+}
+
+const NO_SANDBOX_FLAGS = ['--no-sandbox', '--disable-setuid-sandbox'];
+const PROBE_TIMEOUT_MS = 15_000;
+const CHROME_FAILURE_LINE = /sandbox|namespace|running as root|not permitted|display|x server|shared librar/i;
+
+let sandbox: boolean | null = null;
+let sandboxFlagsDecision: Promise<string[]> | undefined;
+let lastError: string | undefined;
+
+function chromiumFailureReason(message: string): string {
+    const lines = message
+        .split('\n')
+        .map(line => line.trim().replace(/^\[\d+:\d+:(?:[\d/.,]+:)?\w+:[^\]]+\]\s*/, ''))
+        .filter(line => line && !line.startsWith('Command failed'));
+    return (lines.find(line => CHROME_FAILURE_LINE.test(line)) ?? lines[0] ?? 'unknown error').slice(0, 300);
+}
+
+function probeChromium(executablePath: string, flags: string[]): Promise<string | undefined> {
+    return new Promise(resolve => {
+        const args = ['--headless=new', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', ...flags, '--dump-dom', 'about:blank'];
+        execFile(executablePath, args, { timeout: PROBE_TIMEOUT_MS }, error => {
+            if (!error) {
+                resolve(undefined);
+            } else {
+                resolve((error as Error & { killed?: boolean }).killed ? `no answer within ${PROBE_TIMEOUT_MS / 1000}s` : chromiumFailureReason(error.message));
+            }
+        });
+    });
+}
+
+function sandboxFlags(executablePath: string): Promise<string[]> {
+    if (!sandboxFlagsDecision) {
+        sandboxFlagsDecision = (async () => {
+            if (process.env.TANKO_BROWSER_NO_SANDBOX === '1' || process.getuid?.() === 0) {
+                sandbox = false;
+                return NO_SANDBOX_FLAGS;
+            }
+            const reason = await probeChromium(executablePath, []);
+            if (!reason) {
+                sandbox = true;
+                return [];
+            }
+            console.warn(`[browser] chromium sandbox unavailable here, launching without it: ${reason}`);
+            sandbox = false;
+            return NO_SANDBOX_FLAGS;
+        })();
+    }
+    return sandboxFlagsDecision;
+}
+
+export function browserStatus(): BrowserStatus {
+    return { enabled: browserEnabled(), backend: browserBackend(), sandbox, error: lastError };
+}
+
+export async function checkBrowser(): Promise<BrowserStatus> {
+    const executablePath = detectChromium();
+    if (!executablePath) {
+        console.log('[browser] no chromium binary: anti-bot fallbacks are disabled');
+    } else if (executablePath !== 'remote') {
+        const flags = await sandboxFlags(executablePath);
+        const reason = flags.length === 0 ? undefined : await probeChromium(executablePath, flags);
+        if (reason) {
+            lastError = `chromium cannot start (${executablePath}): ${reason}`;
+            console.warn(`[browser] ${lastError} - anti-bot fallbacks are disabled`);
+        } else {
+            lastError = undefined;
+            console.log(`[browser] chromium ready: ${executablePath} (sandbox: ${flags.length === 0 ? 'on' : 'off'})`);
+        }
+    }
+    return browserStatus();
+}
+
 /** Heuristic shared with the request shim: true when the page is a JS/anti-bot shell.
  *  `status` (when the caller has it) is the strongest signal - a 403/503 body
  *  is never usable payload. Challenge pages localize their <title> ("Un
@@ -187,10 +265,9 @@ async function launch(): Promise<Browser> {
         throw new Error('No Chromium binary found');
     }
     await killOrphanedLaunch();
-    const sandboxDisabled = process.env.TANKO_BROWSER_NO_SANDBOX === '1' || process.getuid?.() === 0;
     const args = [
         ...(flag ? [flag] : []),
-        ...(sandboxDisabled ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
+        ...(await sandboxFlags(executablePath)),
         '--disable-dev-shm-usage',
         '--disable-gpu',
         '--no-first-run',
@@ -237,10 +314,16 @@ export async function getBrowser(): Promise<Browser> {
     if (cached?.connected) {
         return cached;
     }
-    browserPromise = launch().catch(error => {
-        browserPromise = undefined; // allow retry on next call
-        throw error;
-    });
+    browserPromise = launch()
+        .then(browser => {
+            lastError = undefined;
+            return browser;
+        })
+        .catch(error => {
+            browserPromise = undefined; // allow retry on next call
+            lastError = `launch failed (backend: ${browserBackend()}): ${chromiumFailureReason(String((error as Error)?.message || error))}`;
+            throw error;
+        });
     return browserPromise;
 }
 
