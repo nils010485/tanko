@@ -14,21 +14,31 @@ export default class SushiScans extends WordPressMangastream {
     }
 
     async _getPages(chapter) {
-        const script = `
-            new Promise((resolve, reject) => {
-                setTimeout(() => {
+        const script = String.raw`
+            (async () => {
+                const pages = sources => sources?.find(source => Array.isArray(source?.images) && source.images.length)?.images;
+                const loaded = pages(window.ts_reader?.params?.sources);
+                if (loaded) return loaded;
+                for (const script of document.querySelectorAll('script:not([src])')) {
+                    const payload = script.textContent.match(/ts_reader\.run\s*\(\s*(\{[\s\S]*?\})\s*\)/)?.[1];
+                    if (!payload) continue;
                     try {
-                        resolve(ts_reader.params.sources.shift().images);
-                    } catch(error) {
-                        reject(error);
+                        const images = pages(JSON.parse(payload).sources);
+                        if (images) return images;
+                    } catch (error) {
+                        if (!(error instanceof SyntaxError)) throw error;
                     }
-                }, 2500);
-            });
+                }
+                await new Promise(resolve => setTimeout(resolve, 2500));
+                return pages(window.ts_reader?.params?.sources) || [...document.querySelectorAll('#readerarea img')]
+                    .map(img => img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('original') || img.getAttribute('src'));
+            })();
         `;
         const uri = new URL(chapter.id, this.url);
         let request = new Request(uri, this.requestOptions);
         let data = await Engine.Request.fetchUI(request, script);
-        data = data.filter(link => !link.includes('histats.com'));
+        data = data.filter(link => typeof link === 'string' && link.trim() && !link.startsWith('data:') && !link.includes('histats.com'));
+        if (!data.length) throw new Error('Sushi Scans: no reader images found');
 
         // HACK: bypass 'i0.wp.com' image CDN to ensure original images are loaded directly from host
         return data.map(link => this.createConnectorURI(this.getAbsolutePath(link, request.url).replace(/\/i\d+\.wp\.com/, '')));
