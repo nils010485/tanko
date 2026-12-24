@@ -9,7 +9,8 @@ const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
 describe('infra configuration hardening', () => {
     it('pins compose.yaml to the release image and requires the OIDC secret', () => {
         const compose = read('compose.yaml');
-        expect(compose).toContain('image: registry.begou.dev/root/tanko:v0.7.2');
+        expect(compose).toMatch(/^ +image: registry\.begou\.dev\/root\/tanko:v\d+\.\d+\.\d+$/m);
+        expect(compose).toContain('init-permissions:\n        condition: service_completed_successfully');
         expect(compose).toContain(`OIDC_CLIENT_SECRET: \${OIDC_CLIENT_SECRET:?OIDC_CLIENT_SECRET is required}`);
         for (const dead of ['CHAPTER_FORMAT', 'DOWNLOAD_CONCURRENCY', 'DOWNLOAD_THROTTLE_MS', 'PREFERRED_LANGUAGES']) {
             expect(compose).not.toContain(dead);

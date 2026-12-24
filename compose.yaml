@@ -3,9 +3,45 @@
 # remplace ce dossier a chaque passage : donnees, bibliotheque et secrets vivent
 # hors du projet, injectes par les variables d'environnement du sync Arcane. Pas de
 # build: : compose construirait au lieu de tirer si l'image venait a manquer localement.
+x-release: &release
+  image: registry.begou.dev/root/tanko:v0.8.1
 services:
+  init-permissions:
+    <<: *release
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    healthcheck:
+      disable: true
+    volumes:
+      - ${TANKO_DATA_DIR:-./data}:/data
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        cd /data
+        for item in . vendor settings.json tanko.db tanko.db-wal tanko.db-shm tanko.db-journal; do
+          if [ -L "$$item" ]; then echo "Unexpected symlink: $$item" >&2; exit 1; fi
+          if [ -e "$$item" ]; then chown -h --from=root node:node "$$item"; fi
+        done
+        if [ -d vendor ]; then
+          find vendor -xdev -user root \( -type f -o -type d \) -exec chown -h --from=root node:node {} +
+        fi
+        node -e '
+          const fs = require("node:fs");
+          process.setgroups([]);
+          process.setgid("node");
+          process.setuid("node");
+          for (const file of [".", "vendor", "vendor/connectors", "settings.json", "tanko.db", "tanko.db-wal", "tanko.db-shm", "tanko.db-journal"]) {
+            const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+            if (!stat) continue;
+            if (stat.isSymbolicLink()) throw new Error(`Unexpected symlink: $${file}`);
+            fs.accessSync(file, fs.constants.R_OK | fs.constants.W_OK | (stat.isDirectory() ? fs.constants.X_OK : 0));
+          }'
   tanko:
-    image: registry.begou.dev/root/tanko:v0.8.1
+    <<: *release
+    depends_on:
+      init-permissions:
+        condition: service_completed_successfully
     container_name: tanko
     restart: unless-stopped
     ports:

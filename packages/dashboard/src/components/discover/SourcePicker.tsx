@@ -78,14 +78,14 @@ export function SourcePicker({
     }, [comboOpen]);
 
     return (
-        <div className={`relative ${dimmed ? 'opacity-60' : ''}`} ref={comboRef}>
+        <div className="relative" ref={comboRef}>
             <button
                 type="button"
                 onClick={onToggle}
                 aria-haspopup="listbox"
                 aria-expanded={comboOpen}
                 aria-controls={comboOpen ? LIST_ID : undefined}
-                className="flex h-10 items-center gap-2.5 rounded-lg border border-line bg-surface px-3 text-sm transition-colors hover:border-faint"
+                className={`flex h-10 items-center gap-2.5 rounded-lg border border-line bg-surface px-3 text-sm transition-colors hover:border-faint ${dimmed ? 'opacity-60' : ''}`}
             >
                 {currentSource ? (
                     <>
