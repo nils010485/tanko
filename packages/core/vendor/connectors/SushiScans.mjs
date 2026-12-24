@@ -41,12 +41,13 @@ export default class SushiScans extends WordPressMangastream {
         if (!data.length) throw new Error('Sushi Scans: no reader images found');
 
         // HACK: bypass 'i0.wp.com' image CDN to ensure original images are loaded directly from host
-        return data.map(link => this.createConnectorURI(this.getAbsolutePath(link, request.url).replace(/\/i\d+\.wp\.com/, '')));
+        return data.map(link => this.createConnectorURI({ url: this.getAbsolutePath(link, request.url).replace(/\/i\d+\.wp\.com/, ''), referer: uri.href }));
     }
 
     async _handleConnectorURI(payload) {
         await this.wait(1500);
-        let request = new Request(payload, this.requestOptions);
+        let request = new Request(payload.url, this.requestOptions);
+        request.headers.set('x-referer', payload.referer);
         request.headers.set('Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8');
         request.headers.set('x-user-agent', HeaderGenerator.randomUA());
         let response = await fetch(request);

@@ -68,6 +68,7 @@ USER node
 
 # all state (SQLite db, settings, downloads) lives under /data
 ENV DATA_DIR=/data
+ENV TANKO_BROWSER_NO_SANDBOX=1
 VOLUME ["/data"]
 EXPOSE 8080
 
