@@ -138,10 +138,11 @@ describe('recordStalenessProbe (exponential back-off)', () => {
 
     it('clears the back-off when a check discovers a new chapter', async () => {
         // real discovery path: a store whose registry serves one brand-new chapter
+        let listed = 0;
         const live = new LibraryStore({
             db: database,
             registry: {
-                get: async () => ({ label: 'Live', getChapters: async () => [{ id: `c-${Date.now()}`, title: 'Ch. New', language: 'en' }] }),
+                get: async () => ({ label: 'Live', getChapters: async () => [{ id: `c-${++listed}`, title: 'Ch. New', language: 'en' }] }),
                 list: async () => []
             } as never,
             queueSettings: {
