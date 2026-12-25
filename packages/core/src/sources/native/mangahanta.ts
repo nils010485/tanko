@@ -49,8 +49,7 @@ export class MangaHantaConnector implements SourceAdapter {
         return fetchNativeText(url, { id: this.id, headers: { 'accept-language': `${this.lang},*;q=0.5` } });
     }
 
-    private _chapterAnchors(html: string): ChapterInfo[] {
-        const document = parseDocument(html);
+    private _chapterAnchors(document: Document): ChapterInfo[] {
         const chapters: ChapterInfo[] = [];
         for (const anchor of [...document.querySelectorAll('a.chapter-link')]) {
             const href = absoluteUrl(anchor.getAttribute('href'), this.base);
@@ -86,11 +85,12 @@ export class MangaHantaConnector implements SourceAdapter {
         const html = await this._getText(seriesUrl);
         const document = parseDocument(html);
         const byUrl = new Map<string, ChapterInfo>();
-        for (const chapter of this._chapterAnchors(html)) {
+        for (const chapter of this._chapterAnchors(document)) {
             byUrl.set(chapter.id, chapter);
         }
         const categoryId = document.querySelector('.chapters-list')?.getAttribute('data-category');
-        const config = html.slice(html.indexOf('mangaverse_ajax'), html.indexOf('mangaverse_ajax') + 800);
+        const ajaxIndex = html.indexOf('mangaverse_ajax');
+        const config = ajaxIndex >= 0 ? html.slice(ajaxIndex, ajaxIndex + 800) : '';
         const nonce = config.match(/"nonce"\s*:\s*"([^"]+)"/)?.[1];
         const lang = config.match(/"current_lang"\s*:\s*"([^"]+)"/)?.[1] || seriesUrl.match(/https?:\/\/[^/]+\/(tr|en)\//)?.[1] || this.lang;
         if (categoryId && nonce) {
@@ -115,8 +115,10 @@ export class MangaHantaConnector implements SourceAdapter {
                         body
                     });
                     const payload = (await response.json().catch(() => undefined)) as LoadMorePayload | undefined;
-                    for (const chapter of this._chapterAnchors(payload?.data?.html || '')) {
-                        byUrl.set(chapter.id, chapter);
+                    if (payload?.data?.html) {
+                        for (const chapter of this._chapterAnchors(parseDocument(payload.data.html))) {
+                            byUrl.set(chapter.id, chapter);
+                        }
                     }
                     if (!payload?.data?.has_more) {
                         break;

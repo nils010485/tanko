@@ -124,6 +124,11 @@ export class Scheduler {
 
     updateSettings(patch: Partial<Omit<ScheduleSettings, 'notifications'>> & { notifications?: Partial<NotificationSettings> }): ScheduleSettings {
         const enabled = strictBoolean('enabled', patch.enabled, typeof this.settings.enabled === 'boolean' ? this.settings.enabled : true);
+        const autoDownload = strictBoolean(
+            'autoDownload',
+            patch.autoDownload,
+            typeof this.settings.autoDownload === 'boolean' ? this.settings.autoDownload : true
+        );
         const autoUnfollow = strictBoolean(
             'autoUnfollow',
             patch.autoUnfollow,
@@ -133,9 +138,9 @@ export class Scheduler {
             assertValidCron(patch.cron);
         }
         this.settings = {
-            ...this.settings,
-            ...patch,
             enabled,
+            cron: patch.cron ?? this.settings.cron,
+            autoDownload,
             autoUnfollow,
             notifications: mergeNotificationSettings(this.settings.notifications, patch.notifications)
         };
@@ -402,7 +407,14 @@ export class Scheduler {
 
     /** Check one entry for new chapters; logs, auto-enqueues and returns the fresh chapters. */
     private async _checkEntry(entry: LibraryEntryDto, failoverProbed: Set<number>, failedIds?: Set<number>): Promise<ChapterRow[]> {
+        if (this.stopped) {
+            return [];
+        }
         const { fresh, usableSeen } = await this.opts.store.checkForNewChapters(entry.id);
+        const latest = this.opts.store.getEntry(entry.id);
+        if (!latest || latest.sourceId !== entry.sourceId || latest.mangaId !== entry.mangaId) {
+            return [];
+        }
         if (usableSeen === 0 && (entry.downloadedCount > 0 || entry.autoDownload)) {
             // La source ne référence plus aucun chapitre dans les langues préférées
             // (retrait pour licence typiquement) alors que la série est suivie -
@@ -556,19 +568,25 @@ export class Scheduler {
 
     /** Re-check only the given entries; entries still failing arm the next round. */
     private async _retryFailed(entryIds: Set<number>, round: number): Promise<void> {
-        if (this.running) {
-            return; // a full run owns the schedule; its own failures re-arm a retry
+        if (this.running || this.stopped || !this.settings.enabled) {
+            return;
         }
         this.running = true;
         const failoverProbed = new Set<number>();
         const stillFailing = new Set<number>();
+        const newBySeries: Array<{ title: string; chapters: string[] }> = [];
         try {
+            const entries: LibraryEntryDto[] = [];
             for (const id of entryIds) {
                 const entry = this.opts.store.getEntry(id);
-                if (!entry || entry.hidden || entry.paused) {
-                    continue; // removed, hidden or paused since the failure
+                if (entry && !entry.hidden && !entry.paused) {
+                    entries.push(entry);
                 }
-                await this._checkOne(entry, failoverProbed, stillFailing);
+            }
+            const summary = await this._checkEntriesBySource(entries, failoverProbed, stillFailing);
+            newBySeries.push(...summary.newBySeries);
+            if (newBySeries.length > 0) {
+                await notifyNewChapters(this.settings.notifications, newBySeries);
             }
         } finally {
             this.running = false;
@@ -590,6 +608,10 @@ export class Scheduler {
         this.job?.stop();
         this.job = undefined;
         if (!this.settings.enabled || !this.settings.cron) {
+            if (this.retryTimer) {
+                clearTimeout(this.retryTimer);
+                this.retryTimer = undefined;
+            }
             return;
         }
         try {

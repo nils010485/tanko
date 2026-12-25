@@ -4,6 +4,9 @@ import path from 'node:path';
 import { reloadOverrides } from '@tanko/core';
 import { isOverrideValue, type SourcesPackInfo, type SourcesPackStatus } from '@tanko/shared';
 import type { Database } from '../db.js';
+import { readBodyCapped } from '../util/net-guard.js';
+
+const MAX_PACK_BYTES = 5 * 1024 * 1024;
 
 const DEFAULT_PACK_URL = 'https://raw.githubusercontent.com/nils010485/tanko/main/app/sources-pack.json';
 const PACK_URL_ENV = 'SOURCES_PACK_URL';
@@ -117,25 +120,32 @@ export async function syncSourcesPack(options: { dataDirectory: string; db: Data
         }
         const url = packUrl(options.url);
         const expected = expectedSha256(options.sha256);
+        if (expected === undefined && !isPinnedPackUrl(url)) {
+            throw new Error(`Pack de sources non vérifié : ${PACK_SHA256_ENV} requis ou ${PACK_URL_ENV} épinglée à un commit`);
+        }
         const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
         if (!response.ok) {
+            await response.body?.cancel().catch(() => undefined);
             throw new Error(`HTTP ${response.status} sur le pack de sources`);
         }
-        const body = await response.text();
+        const body = (await readBodyCapped(response, MAX_PACK_BYTES)).toString('utf8');
         if (expected !== undefined) {
             if (!sameHex(sha256Hex(body), expected)) {
                 throw new Error(`Pack de sources rejeté : empreinte ${PACK_SHA256_ENV} incorrecte`);
             }
-        } else if (!isPinnedPackUrl(url)) {
-            throw new Error(`Pack de sources non vérifié : ${PACK_SHA256_ENV} requis ou ${PACK_URL_ENV} épinglée à un commit`);
         }
         const pack = validatePack(JSON.parse(body));
         const target = path.join(options.dataDirectory, 'sources-overrides.json');
         const info: SourcesPackInfo = { date: new Date().toISOString(), version: pack.version, applied: false };
         if (pack.version !== appliedVersion || !overridesFileReadable(target)) {
             const temp = `${target}.tmp`;
-            fs.writeFileSync(temp, JSON.stringify({ sources: pack.sources }, null, 2));
-            fs.renameSync(temp, target);
+            try {
+                await fs.promises.writeFile(temp, JSON.stringify({ sources: pack.sources }, null, 2));
+                await fs.promises.rename(temp, target);
+            } catch (error) {
+                await fs.promises.unlink(temp).catch(() => undefined);
+                throw error;
+            }
             reloadOverrides();
             info.applied = true;
             options.db.kvSet(SOURCES_PACK_KEY, JSON.stringify(info));

@@ -190,6 +190,9 @@ export class FailoverService {
         // caller (probe, scheduler, picker) sees the latest list.
         const names = [entry.title, ...(this.opts.store.getEntry(entry.id)?.aliases ?? [])];
         const queries = [...new Set(names.flatMap(name => [name, stripTags(name).trim()]).filter(query => query.length > 2))];
+        if (queries.length === 0) {
+            return { candidates: [], searched: [] };
+        }
         const deadline = Date.now() + (opts.deadlineMs ?? CRAWL_DEADLINE_MS);
         const candidates: MigrationTarget[] = [];
         // every attempted source counts as done (connectors fail deterministically);
@@ -464,11 +467,17 @@ export class FailoverService {
         if (this.probing.has(entryId)) {
             return false;
         }
-        if (Date.now() - (this.probeLastAt.get(entryId) ?? 0) < PROBE_COOLDOWN_MS) {
+        const now = Date.now();
+        for (const [id, lastAt] of this.probeLastAt) {
+            if (now - lastAt >= PROBE_COOLDOWN_MS && !this.probing.has(id)) {
+                this.probeLastAt.delete(id);
+            }
+        }
+        if (now - (this.probeLastAt.get(entryId) ?? 0) < PROBE_COOLDOWN_MS) {
             return false;
         }
         this.probing.add(entryId);
-        this.probeLastAt.set(entryId, Date.now());
+        this.probeLastAt.set(entryId, now);
         return true;
     }
 
@@ -545,7 +554,15 @@ export class FailoverService {
     }
 
     /** Store or apply a validated migration target. */
-    private async _commitMigration(entry: { id: number; title: string }, target: MigrationTarget, auto: boolean): Promise<'migrated' | 'suggested' | 'none'> {
+    private async _commitMigration(
+        entry: { id: number; sourceId: string; title: string },
+        target: MigrationTarget,
+        auto: boolean
+    ): Promise<'migrated' | 'suggested' | 'none'> {
+        const current = this.opts.store.getEntry(entry.id);
+        if (!current || current.sourceId !== entry.sourceId) {
+            return 'none';
+        }
         const confidence = confidenceFor(target.score);
         if (confidence === 'auto' && auto) {
             const result = await this.opts.store.migrateEntry(entry.id, target);

@@ -7,7 +7,7 @@
  */
 import type { LibraryEntryDto } from '@tanko/shared';
 import type React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../i18n/index.js';
 import {
     type DisplayPrefs,
@@ -54,16 +54,45 @@ export function LibraryToolbar({
     const prefsRef = useRef<HTMLDivElement>(null);
     const { t } = useI18n();
 
-    // close the display popover when clicking outside
     useEffect(() => {
+        if (!prefsOpen) return undefined;
         const onClick = (event: MouseEvent) => {
             if (prefsRef.current && !prefsRef.current.contains(event.target as Node)) {
                 setPrefsOpen(false);
             }
         };
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setPrefsOpen(false);
+            }
+        };
         document.addEventListener('mousedown', onClick);
-        return () => document.removeEventListener('mousedown', onClick);
-    }, []);
+        document.addEventListener('keydown', onKey);
+        return () => {
+            document.removeEventListener('mousedown', onClick);
+            document.removeEventListener('keydown', onKey);
+        };
+    }, [prefsOpen]);
+
+    const filterCounts = useMemo(() => {
+        const counts: Record<FilterId, number> = {
+            new: 0,
+            missing: 0,
+            gap: 0,
+            failing: 0,
+            stale: 0,
+            migration: 0,
+            paused: 0
+        };
+        for (const entry of countsSource) {
+            for (const id of FILTER_IDS) {
+                if (FILTER_PREDS[id](entry)) {
+                    counts[id]++;
+                }
+            }
+        }
+        return counts;
+    }, [countsSource]);
 
     const viewButton = (mode: ViewMode, icon: React.ReactNode, label: string) => (
         <button
@@ -166,7 +195,7 @@ export function LibraryToolbar({
                 </button>
                 {FILTER_IDS.map(id => {
                     const on = activeFilters.has(id);
-                    const count = countsSource.filter(FILTER_PREDS[id]).length;
+                    const count = filterCounts[id];
                     return (
                         <button
                             key={id}

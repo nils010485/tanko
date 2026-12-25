@@ -106,14 +106,19 @@ export class MangaDexConnector implements SourceAdapter {
 
     private async _withReadableChapters(mangas: MangaInfo[], languages: string[]): Promise<MangaInfo[]> {
         const wanted = new Set(languages.map(code => code.slice(0, 2).toLowerCase()));
-        const readable = new Map<string, boolean>();
+        const unique = new Map<string, MangaInfo>();
         for (const manga of mangas) {
-            if (readable.has(manga.id)) {
-                continue;
+            if (!unique.has(manga.id)) {
+                unique.set(manga.id, manga);
             }
-            const plausible = !manga.languages?.length || manga.languages.some(code => wanted.has(code.slice(0, 2).toLowerCase()));
-            readable.set(manga.id, plausible ? await this._hasReadableChapter(manga.id, languages) : true);
         }
+        const readable = new Map<string, boolean>();
+        await Promise.all(
+            [...unique.values()].map(async manga => {
+                const plausible = !manga.languages?.length || manga.languages.some(code => wanted.has(code.slice(0, 2).toLowerCase()));
+                readable.set(manga.id, plausible ? await this._hasReadableChapter(manga.id, languages) : true);
+            })
+        );
         return mangas.filter(manga => readable.get(manga.id));
     }
 
@@ -134,6 +139,7 @@ export class MangaDexConnector implements SourceAdapter {
                 signal: AbortSignal.timeout(15000)
             });
             if (!response.ok) {
+                await response.body?.cancel().catch(() => undefined);
                 return true;
             }
             const json = (await response.json()) as { total?: number };
@@ -219,6 +225,7 @@ export class MangaDexConnector implements SourceAdapter {
                 headers: { 'User-Agent': UA },
                 signal: AbortSignal.timeout(15000)
             });
+            await response.body?.cancel().catch(() => undefined);
             return { ok: response.ok, error: `HTTP ${response.status}` };
         });
     }
@@ -290,6 +297,7 @@ export class MangaDexConnector implements SourceAdapter {
     private async _fetch<T>(url: URL, attempt = 0): Promise<T> {
         await this._throttle();
         let retryAfter: number | undefined;
+        let retryable = true;
         try {
             const response = await fetch(url, {
                 headers: { 'User-Agent': UA, Accept: 'application/json' },
@@ -298,14 +306,17 @@ export class MangaDexConnector implements SourceAdapter {
             if (response.status === 429 || response.status >= 500) {
                 // honor the server's Retry-After hint when it sent one
                 retryAfter = retryAfterMs(response);
+                await response.body?.cancel().catch(() => undefined);
                 throw new SourceError(`HTTP ${response.status}`, this.id);
             }
             if (!response.ok) {
+                retryable = false;
+                await response.body?.cancel().catch(() => undefined);
                 throw new SourceError(`GET ${url.pathname} returned ${response.status}`, this.id);
             }
             return await response.json();
         } catch (error) {
-            if (attempt < 2) {
+            if (retryable && attempt < 2) {
                 await new Promise(resolve => setTimeout(resolve, retryAfter ?? 2000 * (attempt + 1)));
                 return this._fetch(url, attempt + 1);
             }

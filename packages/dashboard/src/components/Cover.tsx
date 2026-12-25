@@ -38,10 +38,12 @@ export function Cover({ title, thumbnail, sourceId, coverUrl, className = '' }: 
     const fade = `transition-opacity duration-300 ${loaded ? 'opacity-100' : 'opacity-0'}`;
     const image = (src: string, onError: () => void) => (
         <img
+            key={src}
             ref={markIfCached}
             src={src}
             alt=""
             loading="lazy"
+            decoding="async"
             onLoad={() => setLoaded(true)}
             onError={onError}
             className={`flex-none object-cover ${fade} ${className}`}

@@ -6,7 +6,7 @@
 
 import { isPrivateAddress } from '@tanko/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WireRequest, WireResponse } from '../src/shims/evaluate-child.js';
+import { type WireRequest, type WireResponse, wireBodyToBuffer } from '../src/shims/evaluate-child.js';
 import { HeadlessRequest } from '../src/shims/request.js';
 
 describe('isPrivateAddress (shared guard)', () => {
@@ -72,7 +72,7 @@ describe('HeadlessRequest sandboxed egress', () => {
 
         const response = await sandboxFetch(new HeadlessRequest(), 'http://93.184.216.34/page', { url: 'http://93.184.216.34/data' });
         expect(response.status).toBe(200);
-        expect(Buffer.from(response.bodyB64, 'base64').toString()).toBe('payload');
+        expect(wireBodyToBuffer(response).toString()).toBe('payload');
         expect(seenUrl).toBe('http://93.184.216.34/data');
         expect(seenHeaders?.get('referer')).toBe('http://93.184.216.34/page');
     });

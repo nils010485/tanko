@@ -33,9 +33,9 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
     const toast = useToast();
     const { t, formatDate } = useI18n();
 
-    const refreshSources = useCallback(async (): Promise<SourceDto[]> => {
+    const refreshSources = useCallback(async (force = false): Promise<SourceDto[]> => {
         try {
-            const list = await api.sources();
+            const list = await api.sources(force);
             setSources(list);
             setError('');
             return list;
@@ -124,15 +124,21 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
             // so the spinner survives until the row has a final status
             for (let i = 0; i < 20; i++) {
                 await new Promise(resolve => setTimeout(resolve, 1500));
-                const list = await refreshSources();
+                if (unmounted.current) return;
+                const list = await refreshSources(true);
+                if (unmounted.current) return;
                 if (list.find(item => item.id === source.id)?.health !== 'checking') {
                     break;
                 }
             }
         } catch (cause) {
-            toast.error((cause as Error).message);
+            if (!unmounted.current) {
+                toast.error((cause as Error).message);
+            }
         } finally {
-            setProbingId(current => (current === source.id ? null : current));
+            if (!unmounted.current) {
+                setProbingId(current => (current === source.id ? null : current));
+            }
         }
     };
 

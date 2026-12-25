@@ -63,7 +63,10 @@ export async function syncAll(ctx: SyncerContext, jobId: number): Promise<void> 
         }
         ctx.onProgress?.(jobId);
     }
-    ctx.setStatus(jobId, 'done');
+    const remaining = ctx.sql.prepare(`SELECT COUNT(*) AS n FROM import_series WHERE job_id = ? AND status IN ('pending', 'matched', 'failed')`).get(jobId) as {
+        n: number;
+    };
+    ctx.setStatus(jobId, remaining.n > 0 ? 'ready' : 'done');
 }
 
 /**
@@ -138,12 +141,13 @@ async function syncSeries(
 function localChapters(series: SeriesRow): { byNumber: Map<number, string>; total: number } {
     const scan = scanLibrary(series.path);
     const ownSeries = scan.series.find(item => item.path === path.resolve(series.path)) || scan.series[0];
+    const baseDir = ownSeries?.path ?? series.path;
     const byNumber = new Map<number, string>();
     let total = 0;
     for (const chapter of ownSeries?.chapters || []) {
         total++;
         if (chapter.number !== null && !byNumber.has(chapter.number)) {
-            byNumber.set(chapter.number, path.join(series.path, chapter.file));
+            byNumber.set(chapter.number, path.join(baseDir, chapter.file));
         }
     }
     return { byNumber, total };

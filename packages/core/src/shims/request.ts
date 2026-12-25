@@ -13,9 +13,10 @@ import { lookup } from 'node:dns/promises';
 import net from 'node:net';
 import { isPrivateAddress } from '@tanko/shared';
 import { CookieJar } from 'tough-cookie';
+import { abortReason, currentAbortSignal } from './abort-scope.js';
 import { browserEnabled, getPageHTML, isAntiBotShell } from './browser.js';
 import { evaluateIsolated } from './evaluate.js';
-import type { WireRequest, WireResponse } from './evaluate-child.js';
+import { type WireRequest, type WireResponse, wireBodyToBuffer } from './evaluate-child.js';
 
 const USER_AGENTS = [
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -168,6 +169,68 @@ export function retryAfterMs(response: Response): number | undefined {
     return Number.isNaN(date) ? undefined : Math.min(Math.max(date - Date.now(), 0), MAX_RETRY_DELAY_MS);
 }
 
+const MAX_WIRE_BODY_BYTES = 50 * 1024 * 1024;
+const MAX_SANDBOX_REDIRECTS = 10;
+
+async function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+    if (ms <= 0) {
+        return;
+    }
+    if (signal?.aborted) {
+        throw abortReason(signal);
+    }
+    await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        timer.unref?.();
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal ? abortReason(signal) : new Error('aborted'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
+}
+
+export async function readCappedBody(response: Response, maxBytes = MAX_WIRE_BODY_BYTES): Promise<Buffer> {
+    const contentLength = Number(response.headers.get('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error(`response body exceeds ${maxBytes} bytes (${contentLength})`);
+    }
+    if (!response.body) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.byteLength > maxBytes) {
+            throw new Error(`response body exceeds ${maxBytes} bytes`);
+        }
+        return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+                break;
+            }
+            if (!value) {
+                continue;
+            }
+            total += value.byteLength;
+            if (total > maxBytes) {
+                await reader.cancel().catch(() => undefined);
+                throw new Error(`response body exceeds ${maxBytes} bytes`);
+            }
+            chunks.push(value);
+        }
+    } finally {
+        reader.releaseLock();
+    }
+    return Buffer.concat(chunks, total);
+}
+
 export class HostGate {
     private inFlight = new Map<string, number>();
     private waiters = new Map<string, Array<() => void>>();
@@ -201,12 +264,21 @@ export class HostGate {
     }
 
     private release(host: string): void {
-        const next = this.waiters.get(host)?.shift();
+        const queue = this.waiters.get(host);
+        const next = queue?.shift();
+        if (queue && queue.length === 0) {
+            this.waiters.delete(host);
+        }
         if (next) {
             next(); // hand the slot over to the next queued request
             return;
         }
-        this.inFlight.set(host, Math.max(0, (this.inFlight.get(host) ?? 1) - 1));
+        const remaining = (this.inFlight.get(host) ?? 1) - 1;
+        if (remaining <= 0) {
+            this.inFlight.delete(host);
+        } else {
+            this.inFlight.set(host, remaining);
+        }
     }
 }
 
@@ -233,47 +305,92 @@ export class HeadlessRequest {
      * Rate-limited (429) responses - and 503 announcing a Retry-After - are
      * retried with the announced delay (bounded) within the caller's timeout.
      */
-    async fetch(request: LegacyRequest | string, timeout = 60000): Promise<Response> {
+    async fetch(request: LegacyRequest | string, timeout = 60000, signal?: AbortSignal): Promise<Response> {
+        return this._fetchInternal(request, timeout, signal, false);
+    }
+
+    private async _fetchInternal(
+        request: LegacyRequest | string,
+        timeout: number,
+        explicitSignal: AbortSignal | undefined,
+        validateRedirects: boolean
+    ): Promise<Response> {
         const legacyRequest = await asLegacyRequest(request);
-        const url = legacyRequest.url;
-        const method = legacyRequest.method || 'GET';
+        const signal = explicitSignal ?? currentAbortSignal();
+        if (signal?.aborted) {
+            throw abortReason(signal);
+        }
+        const initialUrl = legacyRequest.url;
+        const initialMethod = legacyRequest.method || 'GET';
         const deadline = Date.now() + timeout;
-        await this.awaitHostBackoff(url, deadline);
+        await this.awaitHostBackoff(initialUrl, deadline, signal);
 
-        let response: Response | undefined;
         for (let attempt = 0; ; attempt++) {
-            // re-prepare per attempt: a throttling response may have set cookies
-            const { headers, extraCookie } = prepareHeaders(legacyRequest, this.userAgent);
-            let cookieHeader = await this.jar.getCookieString(url).catch(() => '');
-            if (extraCookie) {
-                cookieHeader = cookieHeader ? `${cookieHeader}; ${extraCookie}` : extraCookie;
-            }
-            if (cookieHeader) {
-                headers.set('Cookie', cookieHeader);
-            }
+            let currentUrl = initialUrl;
+            let currentMethod = initialMethod;
+            let currentBody = currentMethod !== 'GET' && currentMethod !== 'HEAD' ? legacyRequest._body : undefined;
+            const initialOrigin = new URL(initialUrl).origin;
+            let response!: Response;
 
-            response = await fetch(url, {
-                method,
-                headers,
-                body: method !== 'GET' && method !== 'HEAD' ? legacyRequest._body : undefined,
-                redirect: 'follow',
-                signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))
-            });
+            for (let hop = 0; ; hop++) {
+                const { headers, extraCookie } = prepareHeaders({ ...legacyRequest, url: currentUrl }, this.userAgent);
+                if (new URL(currentUrl).origin !== initialOrigin) {
+                    headers.delete('authorization');
+                    headers.delete('cookie');
+                    headers.delete('proxy-authorization');
+                }
+                let cookieHeader = await this.jar.getCookieString(currentUrl).catch(() => '');
+                if (extraCookie && new URL(currentUrl).origin === initialOrigin) {
+                    cookieHeader = cookieHeader ? `${cookieHeader}; ${extraCookie}` : extraCookie;
+                }
+                if (cookieHeader) {
+                    headers.set('Cookie', cookieHeader);
+                }
 
-            for (const setCookie of response.headers.getSetCookie?.() || []) {
-                await this.jar.setCookie(setCookie, response.url || url).catch(() => undefined);
+                const timeoutSignal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+                const fetchSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+                response = await fetch(currentUrl, {
+                    method: currentMethod,
+                    headers,
+                    body: currentMethod !== 'GET' && currentMethod !== 'HEAD' ? currentBody : undefined,
+                    redirect: validateRedirects ? 'manual' : 'follow',
+                    signal: fetchSignal
+                });
+
+                for (const setCookie of response.headers.getSetCookie?.() || []) {
+                    await this.jar.setCookie(setCookie, response.url || currentUrl).catch(() => undefined);
+                }
+
+                if (validateRedirects && response.status >= 300 && response.status < 400) {
+                    const location = response.headers.get('location');
+                    if (location) {
+                        await response.body?.cancel().catch(() => undefined);
+                        if (hop >= MAX_SANDBOX_REDIRECTS) {
+                            throw new Error(`sandbox fetch blocked: too many redirects (>${MAX_SANDBOX_REDIRECTS})`);
+                        }
+                        const nextUrl = new URL(location, currentUrl).href;
+                        await assertPublicSandboxTarget(nextUrl);
+                        if (response.status === 303 || ((response.status === 301 || response.status === 302) && currentMethod === 'POST')) {
+                            currentMethod = 'GET';
+                            currentBody = undefined;
+                        }
+                        currentUrl = nextUrl;
+                        continue;
+                    }
+                }
+                break;
             }
 
             const retryable = response.status === 429 || (response.status === 503 && response.headers.has('retry-after'));
             const wait = retryAfterMs(response) ?? RETRY_BACKOFF_MS * (attempt + 1);
             if (retryable) {
-                this.markHostBackoff(url, wait);
+                this.markHostBackoff(currentUrl, wait);
             }
             if (!retryable || attempt === RATE_LIMIT_ATTEMPTS - 1 || Date.now() + wait >= deadline) {
                 return response;
             }
             await response.body?.cancel().catch(() => undefined); // free the socket before idling
-            await new Promise(resolve => setTimeout(resolve, wait));
+            await abortableSleep(wait, signal);
         }
     }
 
@@ -282,7 +399,7 @@ export class HeadlessRequest {
      * The wait is clamped to the caller's deadline: the fetch signal then
      * decides what still fits in the budget.
      */
-    private async awaitHostBackoff(url: string, deadline: number): Promise<void> {
+    private async awaitHostBackoff(url: string, deadline: number, signal?: AbortSignal): Promise<void> {
         const host = new URL(url).hostname;
         const until = this.blockedUntil.get(host);
         if (!until || until <= Date.now()) {
@@ -291,7 +408,7 @@ export class HeadlessRequest {
         }
         const wait = Math.max(0, Math.min(until, deadline) - Date.now());
         if (wait > 0) {
-            await new Promise(resolve => setTimeout(resolve, wait));
+            await abortableSleep(wait, signal);
         }
     }
 
@@ -319,14 +436,16 @@ export class HeadlessRequest {
      */
     async fetchUI(request: LegacyRequest | string, injectionScript?: string, timeout = 60000): Promise<unknown> {
         const url = typeof request === 'string' ? request : request.url;
+        const deadline = Date.now() + timeout;
         const response = await this.fetch(request, timeout);
         let html = await response.text();
         let finalUrl = response.url || url;
         // anti-bot fallback: render in a real headless Chromium when plain HTTP
         // returns a JS/anti-bot shell (Cloudflare, JS redirect, "Loading...")
-        if (isAntiBotShell(html, response.status) && browserEnabled()) {
+        const remainingForRender = deadline - Date.now();
+        if (isAntiBotShell(html, response.status) && browserEnabled() && remainingForRender > 1000) {
             try {
-                const rendered = await getPageHTML(finalUrl, Math.min(timeout, 30000));
+                const rendered = await getPageHTML(finalUrl, Math.min(remainingForRender, 30000));
                 if (!isAntiBotShell(rendered.html)) {
                     html = rendered.html;
                     finalUrl = rendered.finalUrl;
@@ -338,7 +457,7 @@ export class HeadlessRequest {
         if (!injectionScript) {
             return undefined;
         }
-        return this._evaluateInPage(finalUrl, html, injectionScript, timeout);
+        return this._evaluateInPage(finalUrl, html, injectionScript, Math.max(1000, deadline - Date.now()));
     }
 
     /**
@@ -360,8 +479,8 @@ export class HeadlessRequest {
 
     _evaluateInPage(url: string, html: string, script: string, timeout?: number): Promise<unknown> {
         const timeoutMs = typeof timeout === 'number' && Number.isFinite(timeout) ? timeout : 60000;
-        return evaluateIsolated({ url, html, script, timeoutMs, inlineTimeout: Math.min(timeoutMs, 10000), userAgent: this.userAgent }, request =>
-            this.fetchSandboxed(url, request)
+        return evaluateIsolated({ url, html, script, timeoutMs, inlineTimeout: Math.min(timeoutMs, 10000), userAgent: this.userAgent }, (request, signal) =>
+            this.fetchSandboxed(url, request, signal)
         );
     }
 
@@ -382,26 +501,32 @@ export class HeadlessRequest {
         this.sandboxInFlight = Math.max(0, this.sandboxInFlight - 1);
     }
 
-    /**
-     * Host-side transport for the sandbox: re-materializes the plain-wire
-     * request the child proxied over IPC and runs it through the shared
-     * per-host gate + session fetch (cookies, header transforms, backoffs).
-     */
-    private async fetchSandboxed(pageUrl: string, wire: WireRequest): Promise<WireResponse> {
+    async fetchSandboxed(pageUrl: string, wire: WireRequest, signal?: AbortSignal): Promise<WireResponse> {
         await assertPublicSandboxTarget(wire.url);
         const timeoutMs =
             typeof wire.timeoutMs === 'number' && Number.isFinite(wire.timeoutMs)
                 ? Math.min(Math.max(wire.timeoutMs, 1), MAX_SANDBOX_FETCH_TIMEOUT_MS)
                 : MAX_SANDBOX_FETCH_TIMEOUT_MS;
         const headers = new Headers(wire.headers);
-        if (!headers.has('x-referer')) {
+        if (pageUrl && !headers.has('x-referer')) {
             headers.set('x-referer', pageUrl);
         }
-        const request = new Request(wire.url, { method: wire.method, headers, body: wire.bodyB64 ? Buffer.from(wire.bodyB64, 'base64') : undefined });
+        const request: LegacyRequest = {
+            url: wire.url,
+            method: wire.method,
+            headers,
+            _body: wire.body || wire.bodyB64 ? wireBodyToBuffer(wire) : undefined
+        };
         await this.acquireSandboxSlot();
         try {
-            const response = await this.gate.run(wire.url, () => this.fetch(request, timeoutMs));
-            return { status: response.status, headers: [...response.headers.entries()], bodyB64: Buffer.from(await response.arrayBuffer()).toString('base64') };
+            const response = await this.gate.run(wire.url, () => this._fetchInternal(request, timeoutMs, signal, true));
+            const body = await readCappedBody(response);
+            return {
+                status: response.status,
+                headers: [...response.headers.entries()],
+                body,
+                url: response.url || wire.url
+            };
         } finally {
             this.releaseSandboxSlot();
         }

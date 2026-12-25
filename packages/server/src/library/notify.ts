@@ -33,17 +33,23 @@ export function notificationEnabled(settings: NotificationSettings, event: Notif
     return settings.enabled && !!settings.webhookUrl && (settings.events?.[event] ?? DEFAULT_EVENT_TOGGLES[event]);
 }
 
+const DISCORD_MAX_CONTENT = 2000;
+
 export async function sendNotification(settings: NotificationSettings, title: string, body: string): Promise<boolean> {
     if (!settings.enabled || !settings.webhookUrl) {
         return false;
     }
     try {
         const isDiscord = /discord(app)?\.com\/api\/webhooks/i.test(settings.webhookUrl);
+        let discordContent = `**${title}**\n${body}`;
+        if (isDiscord && discordContent.length > DISCORD_MAX_CONTENT) {
+            discordContent = `${discordContent.slice(0, DISCORD_MAX_CONTENT - 1)}…`;
+        }
         const init: RequestInit = isDiscord
             ? {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ content: `**${title}**\n${body}` })
+                  body: JSON.stringify({ content: discordContent })
               }
             : {
                   method: 'POST',
@@ -53,6 +59,10 @@ export async function sendNotification(settings: NotificationSettings, title: st
         // the webhook URL is user-configured: still route it through the
         // private-range guard so a mistyped or hostile URL cannot probe the LAN
         const response = await fetchGuarded(settings.webhookUrl, { ...init, signal: AbortSignal.timeout(15000) });
+        await response.body?.cancel().catch(() => undefined);
+        if (!response.ok) {
+            console.warn(`[notify] webhook returned HTTP ${response.status}`);
+        }
         return response.ok;
     } catch (error) {
         console.warn('[notify] webhook failed:', (error as Error).message);

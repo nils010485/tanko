@@ -80,11 +80,8 @@ export function registerDownloadRoutes(app: FastifyInstance, queue: DownloadQueu
                 entryId: entry?.id
             }))
         );
-        if (entry) {
-            store.markChaptersQueued(
-                entry.id,
-                body.chapters.map(chapter => chapter.id)
-            );
+        if (entry && result.queuedIds.length > 0) {
+            store.markChaptersQueued(entry.id, result.queuedIds);
         }
         return result;
     });
@@ -114,7 +111,11 @@ export function registerDownloadRoutes(app: FastifyInstance, queue: DownloadQueu
 
     app.post<{ Params: { jobId: string } }>('/api/downloads/:jobId/retry', async (request, reply) => {
         const { jobId } = request.params as { jobId: string };
-        const result = queue.retryJob(Number(jobId));
+        const id = Number(jobId);
+        if (!Number.isInteger(id) || id <= 0) {
+            return reply.code(400).send({ error: 'Invalid job id' });
+        }
+        const result = queue.retryJob(id);
         if (result.retried === 0) {
             return reply.code(404).send({ error: 'Job not found or not retryable' });
         }

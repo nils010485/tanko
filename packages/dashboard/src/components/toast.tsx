@@ -2,7 +2,7 @@
  * Minimal toast system: <ToastProvider> at the root, useToast() anywhere.
  * Toasts auto-dismiss and stack in the bottom-right corner.
  */
-import { createContext, type ReactNode, useCallback, useContext, useRef, useState } from 'react';
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 type ToastTone = 'success' | 'error' | 'info';
 
@@ -43,19 +43,54 @@ const EXIT_MS = 130;
 export function ToastProvider({ children }: { children: ReactNode }) {
     const [toasts, setToasts] = useState<Toast[]>([]);
     const nextId = useRef(1);
+    const timers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
 
-    const dismiss = useCallback((id: number) => {
-        setToasts(current => current.map(toast => (toast.id === id ? { ...toast, leaving: true } : toast)));
-        setTimeout(() => setToasts(current => current.filter(toast => toast.id !== id)), EXIT_MS);
+    const clearTimer = useCallback((id: number) => {
+        const handle = timers.current.get(id);
+        if (handle !== undefined) {
+            clearTimeout(handle);
+            timers.current.delete(id);
+        }
     }, []);
+
+    useEffect(() => {
+        return () => {
+            for (const handle of timers.current.values()) {
+                clearTimeout(handle);
+            }
+            timers.current.clear();
+        };
+    }, []);
+
+    const dismiss = useCallback(
+        (id: number) => {
+            clearTimer(id);
+            setToasts(current => current.map(toast => (toast.id === id ? { ...toast, leaving: true } : toast)));
+            const exitHandle = setTimeout(() => {
+                timers.current.delete(id);
+                setToasts(current => current.filter(toast => toast.id !== id));
+            }, EXIT_MS);
+            timers.current.set(id, exitHandle);
+        },
+        [clearTimer]
+    );
 
     const push = useCallback(
         (tone: ToastTone, message: string) => {
             const id = nextId.current++;
-            setToasts(current => [...current.slice(-4), { id, tone, message, leaving: false }]);
-            setTimeout(() => dismiss(id), DISMISS_MS);
+            setToasts(current => {
+                const kept = current.slice(-4);
+                if (current.length > 4) {
+                    for (const dropped of current.slice(0, current.length - 4)) {
+                        clearTimer(dropped.id);
+                    }
+                }
+                return [...kept, { id, tone, message, leaving: false }];
+            });
+            const dismissHandle = setTimeout(() => dismiss(id), DISMISS_MS);
+            timers.current.set(id, dismissHandle);
         },
-        [dismiss]
+        [clearTimer, dismiss]
     );
 
     const api = useRef<ToastApi>({

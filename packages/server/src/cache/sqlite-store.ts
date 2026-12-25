@@ -12,6 +12,7 @@ export interface CacheEntry {
 }
 
 const PURGE_INTERVAL_MS = 5 * 60 * 1000;
+const MAX_CACHE_ROWS = 5000;
 
 export class SqliteCacheStore implements CacheStore {
     private readonly purgeTimer: ReturnType<typeof setInterval>;
@@ -35,7 +36,7 @@ export class SqliteCacheStore implements CacheStore {
     }
 
     async getWithExpiry(key: string): Promise<CacheEntry | undefined> {
-        const row = this.db.db.prepare('SELECT value, expires_at FROM cache WHERE key = ?').get(key) as { value: string; expires_at: number } | undefined;
+        const row = this.db.prepare('SELECT value, expires_at FROM cache WHERE key = ?').get(key) as { value: string; expires_at: number } | undefined;
         if (!row) {
             return undefined;
         }
@@ -63,7 +64,7 @@ export class SqliteCacheStore implements CacheStore {
     /** Write an already-serialized value: the tiered store sizes its memory entry from the same string. */
     setSerialized(key: string, json: string, ttlSeconds: number): void {
         const expiresAt = Date.now() + ttlSeconds * 1000;
-        this.db.db
+        this.db
             .prepare(
                 'INSERT INTO cache (key, value, expires_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at'
             )
@@ -71,15 +72,20 @@ export class SqliteCacheStore implements CacheStore {
     }
 
     async delete(key: string): Promise<void> {
-        this.db.db.prepare('DELETE FROM cache WHERE key = ?').run(key);
+        this.db.prepare('DELETE FROM cache WHERE key = ?').run(key);
     }
 
     async clear(): Promise<number> {
-        const result = this.db.db.prepare('DELETE FROM cache').run();
+        const result = this.db.prepare('DELETE FROM cache').run();
         return Number(result.changes);
     }
 
     private purgeExpired(): void {
-        this.db.db.prepare('DELETE FROM cache WHERE expires_at <= ?').run(Date.now());
+        try {
+            this.db.prepare('DELETE FROM cache WHERE expires_at <= ?').run(Date.now());
+            this.db.prepare('DELETE FROM cache WHERE key IN (SELECT key FROM cache ORDER BY expires_at DESC LIMIT -1 OFFSET ?)').run(MAX_CACHE_ROWS);
+        } catch {
+            /* ignore */
+        }
     }
 }

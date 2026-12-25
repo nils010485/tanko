@@ -5,7 +5,7 @@
 
 import type { SourceDto } from '@tanko/shared';
 import type { TFunction } from '../i18n/index.js';
-import { api } from './api.js';
+import { api, invalidateSourcesCache } from './api.js';
 
 /** Sort rank: natives first, then working, untested/checking, broken. */
 export function sourceRank(source: SourceDto): number {
@@ -67,6 +67,7 @@ export async function recheckAllSources(options: {
             if (options.cancelled()) {
                 return;
             }
+            invalidateSourcesCache();
             const list = await options.refreshSources();
             if (!list.some(source => source.health === 'checking') && attempt > 2) {
                 return;

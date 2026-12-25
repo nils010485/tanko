@@ -103,10 +103,43 @@ function createReader(socket: net.Socket) {
             if (chunk?.length) {
                 return chunk;
             }
-            if (socket.destroyed) {
+            if (socket.destroyed || socket.readableEnded) {
                 throw new Error('Proxy closed the connection');
             }
-            await once(socket, 'readable', { signal });
+            await new Promise<void>((resolve, reject) => {
+                const cleanup = () => {
+                    socket.off('readable', onReadable);
+                    socket.off('end', onClosed);
+                    socket.off('close', onClosed);
+                    socket.off('error', onError);
+                    signal.removeEventListener('abort', onAbort);
+                };
+                const onReadable = () => {
+                    cleanup();
+                    resolve();
+                };
+                const onClosed = () => {
+                    cleanup();
+                    reject(new Error('Proxy closed the connection'));
+                };
+                const onError = (err: Error) => {
+                    cleanup();
+                    reject(err);
+                };
+                const onAbort = () => {
+                    cleanup();
+                    reject(signal.reason instanceof Error ? signal.reason : new Error('Proxy handshake timed out'));
+                };
+                socket.once('readable', onReadable);
+                socket.once('end', onClosed);
+                socket.once('close', onClosed);
+                socket.once('error', onError);
+                if (signal.aborted) {
+                    onAbort();
+                } else {
+                    signal.addEventListener('abort', onAbort, { once: true });
+                }
+            });
         }
     };
     return {
@@ -202,67 +235,111 @@ async function openSocks5Tunnel(config: ProxyConfig, host: string, port: number)
     return socket;
 }
 
-/** One TLS+HTTP/2 session per proxy, shared by every tunnel: that multiplexing
- *  is the entire point of the gost http2 listener (no handshake per request). */
-let h2Session: http2.ClientHttp2Session | null = null;
-let h2SessionKey = '';
+function createHttp2TunnelPool(config: ProxyConfig): {
+    openTunnel: (host: string, port: number) => Promise<Duplex>;
+    close: () => void;
+} {
+    let session: http2.ClientHttp2Session | null = null;
+    let connectPromise: Promise<void> | null = null;
 
-function closeHttp2Session(): void {
-    h2Session?.destroy();
-    h2Session = null;
-    h2SessionKey = '';
-}
-
-function http2SessionFor(config: ProxyConfig): http2.ClientHttp2Session {
-    const key = `${config.host}:${config.port}:${config.username ?? ''}`;
-    if (h2Session && h2SessionKey === key && !h2Session.closed && !h2Session.destroyed) {
-        return h2Session;
-    }
-    closeHttp2Session();
-    const session = http2.connect(`https://${authorityHost(config.host)}:${config.port}`, { servername: config.host });
-    const drop = () => {
-        if (h2Session === session) {
-            closeHttp2Session();
+    const dropSession = (target?: http2.ClientHttp2Session) => {
+        if (target && session !== target) {
+            return;
         }
+        session?.destroy();
+        session = null;
+        connectPromise = null;
     };
-    session.on('error', drop);
-    session.on('close', drop);
-    session.on('goaway', drop);
-    session.setTimeout(H2_IDLE_TIMEOUT_MS, drop);
-    h2Session = session;
-    h2SessionKey = key;
-    return session;
-}
 
-/** gost 'http2' handler: CONNECT as an HTTP/2 stream, authenticated with the
- *  standard Proxy-Authorization header (gost's auther plugin). */
-async function openHttp2Tunnel(config: ProxyConfig, host: string, port: number): Promise<Duplex> {
-    const session = http2SessionFor(config);
-    const signal = AbortSignal.timeout(HANDSHAKE_TIMEOUT_MS);
-    if (session.connecting) {
-        await once(session, 'connect', { signal });
-    }
-    const target = `${authorityHost(host)}:${port}`;
-    // CONNECT carries the target in :authority only (:path is forbidden there)
-    const headers: http2.OutgoingHttpHeaders = { ':method': 'CONNECT', ':authority': target };
-    if (config.username !== undefined || config.password !== undefined) {
-        headers['proxy-authorization'] = basicAuth(config.username ?? '', config.password ?? '');
-    }
-    const stream = session.request(headers);
-    try {
-        const [response] = await once(stream, 'response', { signal });
-        const status = Number(response[':status']);
-        if (status === 407) {
-            throw new Error('HTTP/2 proxy authentication failed');
+    const getSession = (): { session: http2.ClientHttp2Session; ready: Promise<void> } => {
+        if (session && !session.closed && !session.destroyed && connectPromise) {
+            return { session, ready: connectPromise };
         }
-        if (status !== 200) {
-            throw new Error(`HTTP/2 proxy refused the tunnel (HTTP ${status})`);
+        dropSession();
+        const created = http2.connect(`https://${authorityHost(config.host)}:${config.port}`, { servername: config.host });
+        const drop = () => dropSession(created);
+        created.on('error', drop);
+        created.on('close', drop);
+        created.on('goaway', drop);
+        created.setTimeout(H2_IDLE_TIMEOUT_MS, drop);
+        const ready = created.connecting
+            ? new Promise<void>((resolve, reject) => {
+                  const cleanup = () => {
+                      created.off('connect', onConnect);
+                      created.off('error', onError);
+                      created.off('close', onClose);
+                  };
+                  const onConnect = () => {
+                      cleanup();
+                      resolve();
+                  };
+                  const onError = (err: Error) => {
+                      cleanup();
+                      reject(err);
+                  };
+                  const onClose = () => {
+                      cleanup();
+                      reject(new Error('HTTP/2 proxy closed during handshake'));
+                  };
+                  created.once('connect', onConnect);
+                  created.once('error', onError);
+                  created.once('close', onClose);
+              })
+            : Promise.resolve();
+        ready.catch(() => undefined);
+        session = created;
+        connectPromise = ready;
+        return { session: created, ready };
+    };
+
+    const openTunnel = async (host: string, port: number): Promise<Duplex> => {
+        const { session: activeSession, ready } = getSession();
+        const signal = AbortSignal.timeout(HANDSHAKE_TIMEOUT_MS);
+        await new Promise<void>((resolve, reject) => {
+            if (signal.aborted) {
+                reject(signal.reason);
+                return;
+            }
+            const onAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Error('HTTP/2 connect timed out'));
+            signal.addEventListener('abort', onAbort, { once: true });
+            ready.then(
+                () => {
+                    signal.removeEventListener('abort', onAbort);
+                    resolve();
+                },
+                err => {
+                    signal.removeEventListener('abort', onAbort);
+                    reject(err);
+                }
+            );
+        });
+        const target = `${authorityHost(host)}:${port}`;
+        const headers: http2.OutgoingHttpHeaders = { ':method': 'CONNECT', ':authority': target };
+        if (config.username !== undefined || config.password !== undefined) {
+            headers['proxy-authorization'] = basicAuth(config.username ?? '', config.password ?? '');
         }
-    } catch (error) {
-        stream.close(http2.constants.NGHTTP2_CANCEL);
-        throw error;
-    }
-    return stream;
+        const stream = activeSession.request(headers);
+        stream.on('error', () => undefined);
+        try {
+            const [response] = await once(stream, 'response', { signal });
+            const status = Number(response[':status']);
+            if (status === 407) {
+                throw new Error('HTTP/2 proxy authentication failed');
+            }
+            if (status !== 200) {
+                throw new Error(`HTTP/2 proxy refused the tunnel (HTTP ${status})`);
+            }
+        } catch (error) {
+            stream.close(http2.constants.NGHTTP2_CANCEL);
+            throw error;
+        }
+        return stream;
+    };
+
+    return {
+        openTunnel,
+        close: () => dropSession()
+    };
 }
 
 interface Relay {
@@ -304,6 +381,8 @@ async function startRelay(openTunnel: (host: string, port: number) => Promise<Du
         clientSocket.on('close', () => tunnel?.destroy());
         try {
             tunnel = await openTunnel(target.host, target.port);
+            tunnel.on('error', () => clientSocket.destroy());
+            tunnel.on('close', () => clientSocket.destroy());
             if (clientSocket.destroyed) {
                 tunnel.destroy();
                 return;
@@ -312,7 +391,6 @@ async function startRelay(openTunnel: (host: string, port: number) => Promise<Du
             if (head.length) {
                 tunnel.write(head);
             }
-            tunnel.on('error', () => clientSocket.destroy());
             tunnel.pipe(clientSocket);
             clientSocket.pipe(tunnel);
         } catch (error) {
@@ -376,7 +454,8 @@ export async function createProxyRuntime(config: ProxyConfig): Promise<ProxyRunt
         const dispatcher = new ProxyAgent({ uri: `${config.protocol}://${credentials}${authorityHost(config.host)}:${config.port}` });
         return { dispatcher, close: () => dispatcher.close() };
     }
-    const relay = await startRelay((host, port) => (config.protocol === 'socks5' ? openSocks5Tunnel(config, host, port) : openHttp2Tunnel(config, host, port)));
+    const h2Pool = config.protocol === 'http2' ? createHttp2TunnelPool(config) : undefined;
+    const relay = await startRelay((host, port) => (h2Pool ? h2Pool.openTunnel(host, port) : openSocks5Tunnel(config, host, port)));
     const dispatcher = new ProxyAgent({ uri: relay.url, proxyTunnel: true });
     return {
         dispatcher,
@@ -385,18 +464,21 @@ export async function createProxyRuntime(config: ProxyConfig): Promise<ProxyRunt
         close: async () => {
             await dispatcher.close();
             await relay.close();
-            if (config.protocol === 'http2') {
-                closeHttp2Session();
-            }
+            h2Pool?.close();
         }
     };
 }
 
 let active: { key: string; runtime: ProxyRuntime } | null = null;
+let applyQueue: Promise<void> = Promise.resolve();
 
-/** Activate (or clear) the outbound proxy for every later fetch().
- *  A disabled or empty setting means a direct connection. */
-export async function applyProxy(settings?: Partial<ProxySettingsDto>): Promise<void> {
+export function applyProxy(settings?: Partial<ProxySettingsDto>): Promise<void> {
+    const run = applyQueue.catch(() => undefined).then(() => applyProxySerial(settings));
+    applyQueue = run.catch(() => undefined);
+    return run;
+}
+
+async function applyProxySerial(settings?: Partial<ProxySettingsDto>): Promise<void> {
     const url = settings?.enabled === true ? (settings.url ?? '').trim() : '';
     if ((active?.key ?? '') === url) {
         return;

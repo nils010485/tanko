@@ -65,7 +65,7 @@ export class DrakeScansConnector implements SourceAdapter {
      *  every self.__next_f.push([1,"<json chunk>"]) appends one raw piece. */
     private _flightData(html: string): string {
         let blob = '';
-        for (const match of html.matchAll(/self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)/g)) {
+        for (const match of html.matchAll(/self\.__next_f\.push\(\[1,"([^"\\]*(?:\\.[^"\\]*)*)"\]\)/g)) {
             try {
                 blob += JSON.parse(`"${match[1]}"`) as string;
             } catch {
@@ -148,17 +148,24 @@ export class DrakeScansConnector implements SourceAdapter {
         const seriesUrl = pinToOrigin((manga.url || manga.id).replace(/\/$/, ''), this.base, { id: this.id });
         const chapters: ChapterInfo[] = [];
         const seen = new Set<number>();
+        const seenAll = new Set<number>();
         let page = 1;
         for (; page < 50; page++) {
             const html = await this._getText(page === 1 ? seriesUrl : `${seriesUrl}?page=${page}`);
             const rows = (this._arrayAfter(this._flightData(html), '"chapters":') || []) as DrakeChapter[];
-            let added = 0;
+            let unseenInSlice = 0;
             for (const row of rows) {
-                if (!row || typeof row.number !== 'number' || row.isLocked || seen.has(row.number)) {
+                if (!row || typeof row.number !== 'number') {
+                    continue;
+                }
+                if (!seenAll.has(row.number)) {
+                    seenAll.add(row.number);
+                    unseenInSlice++;
+                }
+                if (row.isLocked || seen.has(row.number)) {
                     continue;
                 }
                 seen.add(row.number);
-                added++;
                 const name = typeof row.title === 'string' && row.title.trim() ? row.title.trim() : `Chapter ${row.number}`;
                 chapters.push({
                     id: `${seriesUrl}/chapter/${row.number}`,
@@ -167,8 +174,7 @@ export class DrakeScansConnector implements SourceAdapter {
                     language: 'en'
                 });
             }
-            // the series page embeds at most 100 chapters per ?page=N slice
-            if (added < 100) {
+            if (rows.length < 100 || unseenInSlice === 0) {
                 break;
             }
         }
@@ -185,7 +191,7 @@ export class DrakeScansConnector implements SourceAdapter {
         const pages = (this._arrayAfter(blob, '"pages":') || []) as DrakePage[];
         let images = pages.map(page => absoluteUrl(page?.imageUrl, this.base)).filter((src): src is string => !!src);
         if (images.length === 0) {
-            images = [...blob.matchAll(/"imageUrl":"((?:[^"\\]|\\.)*)"/g)]
+            images = [...blob.matchAll(/"imageUrl":"([^"\\]*(?:\\.[^"\\]*)*)"/g)]
                 .map(match => absoluteUrl(match[1].replace(/\\\//g, '/'), this.base))
                 .filter((src): src is string => !!src);
         }

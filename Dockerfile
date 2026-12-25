@@ -35,6 +35,8 @@ RUN npm run build
 # ---------------------------------------------------------------------------
 FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production
+# Cap glibc malloc arenas so sharp (libvips) + node:sqlite do not fragment native RSS in Docker
+ENV MALLOC_ARENA_MAX=2
 WORKDIR /app
 
 ARG APP_VERSION=""
@@ -52,7 +54,7 @@ RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 # headless Chromium for the optional anti-bot browser backend (fetchUI fallback),
 # and git for the connectors updater (POST /api/sources/update). Xvfb lets
 # puppeteer-real-browser run headful (needed by its Turnstile solver).
-RUN apt-get update && apt-get install -y chromium git xvfb \
+RUN apt-get update && apt-get install -y --no-install-recommends chromium git xvfb \
     && rm -rf /var/lib/apt/lists/*
 
 # compiled packages

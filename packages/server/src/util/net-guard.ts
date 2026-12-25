@@ -61,12 +61,18 @@ const MAX_REDIRECTS = 5;
  * audit report. */
 export async function fetchGuarded(raw: string, init: RequestInit = {}): Promise<Response> {
     let target = await assertPublicHttpUrl(raw);
+    const initialOrigin = target.origin;
     for (let hop = 0; ; hop++) {
         const headers = new Headers(init.headers);
-        if (hop > 0 && headers.has('referer')) {
-            // browser-like: after a hop, the Referer is the redirecting page's
-            // origin - the caller's first-hop Referer (source URL) is preserved
-            headers.set('referer', `${target.origin}/`);
+        if (hop > 0) {
+            if (target.origin !== initialOrigin) {
+                headers.delete('cookie');
+                headers.delete('authorization');
+                headers.delete('proxy-authorization');
+            }
+            if (headers.has('referer')) {
+                headers.set('referer', `${target.origin}/`);
+            }
         }
         const response = await fetch(target, { ...init, headers, redirect: 'manual', signal: init.signal });
         if (![301, 302, 303, 307, 308].includes(response.status)) {
@@ -108,14 +114,12 @@ function sniffRasterType(body: Buffer): string | undefined {
     if (body.length >= 2 && body.subarray(0, 2).toString('ascii') === 'BM') {
         return 'image/bmp';
     }
-    if (body.length >= 12 && body.subarray(4, 8).toString('ascii') === 'ftyp' && /^avi[fs]$/.test(body.subarray(8, 12).toString('ascii'))) {
+    if (body.length >= 12 && body.subarray(4, 8).toString('ascii') === 'ftyp' && /^(?:avi[fs]|mif1)$/.test(body.subarray(8, 12).toString('ascii'))) {
         return 'image/avif';
     }
     return undefined;
 }
 
-/** Shared image-proxy contract: refuse non-image bodies (hotlink-protection
- *  HTML served with a 200) and free the socket on refusal; cap the accepted body. */
 export type ImageReadResult = { ok: true; contentType: string; body: Buffer } | { ok: false; status: number; contentType: string };
 
 export async function readImageResponse(response: Response, maxBytes: number): Promise<ImageReadResult> {
@@ -125,14 +129,11 @@ export async function readImageResponse(response: Response, maxBytes: number): P
         return { ok: false, status: response.status, contentType };
     }
     const body = await readBodyCapped(response, maxBytes);
-    if (contentType === 'image') {
-        const sniffed = sniffRasterType(body);
-        if (!sniffed) {
-            return { ok: false, status: response.status, contentType };
-        }
-        return { ok: true, contentType: sniffed, body };
+    const sniffed = sniffRasterType(body);
+    if (!sniffed) {
+        return { ok: false, status: response.status, contentType };
     }
-    return { ok: true, contentType, body };
+    return { ok: true, contentType: contentType === 'image' ? sniffed : contentType, body };
 }
 
 /** Read a response body as a Buffer, aborting as soon as maxBytes is exceeded. */
@@ -142,7 +143,7 @@ export async function readBodyCapped(response: Response, maxBytes: number): Prom
         await response.body?.cancel().catch(() => undefined);
         throw new Error(`Response too large (${declared} bytes)`);
     }
-    const chunks: Buffer[] = [];
+    const chunks: Uint8Array[] = [];
     let total = 0;
     if (!response.body) {
         return Buffer.alloc(0);
@@ -153,7 +154,7 @@ export async function readBodyCapped(response: Response, maxBytes: number): Prom
             await response.body.cancel().catch(() => undefined);
             throw new Error('Response too large');
         }
-        chunks.push(Buffer.from(chunk));
+        chunks.push(chunk);
     }
-    return Buffer.concat(chunks);
+    return Buffer.concat(chunks, total);
 }

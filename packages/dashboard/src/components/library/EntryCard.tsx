@@ -6,6 +6,7 @@
  */
 import type { LibraryChapterDto, LibraryEntryDto } from '@tanko/shared';
 import type React from 'react';
+import { useState } from 'react';
 import { useI18n } from '../../i18n/index.js';
 import { chapterDownloadable } from '../../lib/chapters.js';
 import type { DisplayPrefs, ViewMode } from '../../lib/library-filters.js';
@@ -240,48 +241,77 @@ export function migrationBanner(
     );
 }
 
-function chaptersPanel(entry: LibraryEntryDto, state: EntryCardState, handlers: EntryCardHandlers, t: ReturnType<typeof useI18n>['t'], className = '') {
+const INLINE_CHAPTERS_BATCH = 100;
+
+function InlineChaptersPanel({
+    entry,
+    chapters,
+    handlers,
+    className = ''
+}: {
+    entry: LibraryEntryDto;
+    chapters: LibraryChapterDto[] | null;
+    handlers: EntryCardHandlers;
+    className?: string;
+}) {
+    const { t } = useI18n();
+    const [limit, setLimit] = useState(INLINE_CHAPTERS_BATCH);
+    const shown = chapters ? chapters.slice(0, limit) : null;
+    const remaining = chapters ? Math.max(0, chapters.length - limit) : 0;
     return (
-        state.expandedId === entry.id && (
-            <div className={`max-h-56 animate-fade-in space-y-1 overflow-y-auto rounded-xl bg-canvas/60 p-2 ${className}`}>
-                {state.chapters === null && (
-                    <div className="p-2 text-sm text-faint">
-                        <Spinner />
-                    </div>
-                )}
-                {state.chapters?.map(chapter => (
-                    <div key={chapter.id} className="flex items-center justify-between gap-2 px-2 py-1 text-sm">
-                        <span className="truncate text-fg" title={chapter.path || ''}>
-                            {chapter.title}
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                            {chapterDownloadable(chapter.status) && (
-                                <button
-                                    type="button"
-                                    title={chapter.status === 'failed' ? t('library.retryChapterHint') : t('library.downloadChapterHint')}
-                                    onClick={() => handlers.onDownloadChapter(entry, chapter)}
-                                    className="text-faint transition-colors hover:text-accent-soft"
-                                >
-                                    <IconDownload size={13} />
-                                </button>
-                            )}
-                            {(chapter.historyCount ?? 0) > 0 && (
-                                <button
-                                    type="button"
-                                    title={t('library.restoreFileHint')}
-                                    onClick={() => handlers.onRollbackChapter(entry, chapter)}
-                                    className="text-faint transition-colors hover:text-accent-soft"
-                                >
-                                    <IconUndo size={13} />
-                                </button>
-                            )}
-                            <ChapterStatusBadge chapter={chapter} />
-                        </span>
-                    </div>
-                ))}
-            </div>
-        )
+        <div className={`max-h-56 animate-fade-in space-y-1 overflow-y-auto rounded-xl bg-canvas/60 p-2 ${className}`}>
+            {shown === null && (
+                <div className="p-2 text-sm text-faint">
+                    <Spinner />
+                </div>
+            )}
+            {shown?.map(chapter => (
+                <div key={chapter.id} className="flex items-center justify-between gap-2 px-2 py-1 text-sm">
+                    <span className="truncate text-fg" title={chapter.path || ''}>
+                        {chapter.title}
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                        {chapterDownloadable(chapter.status) && (
+                            <button
+                                type="button"
+                                title={chapter.status === 'failed' ? t('library.retryChapterHint') : t('library.downloadChapterHint')}
+                                onClick={() => handlers.onDownloadChapter(entry, chapter)}
+                                className="text-faint transition-colors hover:text-accent-soft"
+                            >
+                                <IconDownload size={13} />
+                            </button>
+                        )}
+                        {(chapter.historyCount ?? 0) > 0 && (
+                            <button
+                                type="button"
+                                title={t('library.restoreFileHint')}
+                                onClick={() => handlers.onRollbackChapter(entry, chapter)}
+                                className="text-faint transition-colors hover:text-accent-soft"
+                            >
+                                <IconUndo size={13} />
+                            </button>
+                        )}
+                        <ChapterStatusBadge chapter={chapter} />
+                    </span>
+                </div>
+            ))}
+            {remaining > 0 && (
+                <button
+                    type="button"
+                    onClick={() => setLimit(current => current + INLINE_CHAPTERS_BATCH)}
+                    className="w-full rounded-lg py-1.5 text-center text-xs text-muted transition-colors hover:bg-card hover:text-fg"
+                >
+                    +{remaining}
+                </button>
+            )}
+        </div>
     );
+}
+
+function chaptersPanel(entry: LibraryEntryDto, state: EntryCardState, handlers: EntryCardHandlers, className = '') {
+    return state.expandedId === entry.id ? (
+        <InlineChaptersPanel key={entry.id} entry={entry} chapters={state.chapters} handlers={handlers} className={className} />
+    ) : null;
 }
 
 /** Top-right cover button: selection toggle while selecting, follow toggle otherwise. */
@@ -378,7 +408,7 @@ export function EntryGridCard({ entry, state, handlers, menuRef, longPress, rise
                     <div className="ml-auto flex flex-none items-center">{actionMenu(entry, state, handlers, menuRef, t, state.view === 'grid-compact')}</div>
                 </div>
                 {migrationBanner(entry, accept => handlers.onConfirmMigration(entry, accept), t)}
-                {chaptersPanel(entry, state, handlers, t)}
+                {chaptersPanel(entry, state, handlers)}
             </div>
         </article>
     );
@@ -463,7 +493,7 @@ export function EntryListRow({ entry, state, handlers, longPress }: EntryCardPro
                 </div>
             </div>
             {migrationBanner(entry, accept => handlers.onConfirmMigration(entry, accept), t, undefined, 'mt-2')}
-            {chaptersPanel(entry, state, handlers, t, 'mt-2')}
+            {chaptersPanel(entry, state, handlers, 'mt-2')}
         </article>
     );
 }

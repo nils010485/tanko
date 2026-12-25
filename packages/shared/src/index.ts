@@ -186,15 +186,16 @@ function isPrivateIPv4(bytes: number[]): boolean {
  * IPv4-mapped IPv6). Browser-safe: no node:net dependency.
  */
 export function isPrivateAddress(address: string): boolean {
-    const v4 = parseIPv4(address);
+    const clean = address.includes('%') ? address.slice(0, address.indexOf('%')) : address;
+    const v4 = parseIPv4(clean);
     if (v4) {
         return isPrivateIPv4(v4);
     }
-    const v6 = parseIPv6(address);
+    const v6 = parseIPv6(clean);
     if (!v6) {
         return false;
     }
-    const mapped = address.match(/^::ffff:(.+)$/i);
+    const mapped = clean.match(/^::ffff:(.+)$/i);
     if (mapped) {
         const tail = mapped[1];
         if (parseIPv4(tail)) {

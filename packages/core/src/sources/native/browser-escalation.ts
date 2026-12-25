@@ -82,10 +82,12 @@ export class BrowserEscalationTransport {
         const method = init.method || 'GET';
         let response: Response;
         try {
+            const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+            const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
             response = await fetch(url, {
                 ...init,
                 redirect: 'follow',
-                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+                signal
             });
         } catch (error) {
             // network/timeout failure -> transient, retry with backoff

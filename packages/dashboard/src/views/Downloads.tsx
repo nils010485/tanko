@@ -7,7 +7,7 @@
  */
 
 import type { DownloadJobDto, LibraryEntryDto, QueueStatusDto } from '@tanko/shared';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Cover } from '../components/Cover.js';
 import { ConfirmDialog } from '../components/confirm.js';
 import { IconChevronDown, IconDownload, IconPause, IconPlay, IconRefresh, IconTrash, IconX } from '../components/icons.js';
@@ -17,6 +17,7 @@ import type { TFunction } from '../i18n/index.js';
 import { useI18n } from '../i18n/index.js';
 import { api } from '../lib/api.js';
 import { useEscapeKey } from '../lib/hooks.js';
+import { subscribeJobEvents } from '../lib/live.js';
 
 const PAGE_SIZE = 50;
 
@@ -54,13 +55,10 @@ const HISTORY_JOB = new Set(['completed', 'failed', 'cancelled']);
 export default function Downloads({
     library,
     onOpenSeries,
-    downloadsVersion,
     queueStatus
 }: {
     library: LibraryEntryDto[];
     onOpenSeries?: (id: number) => void;
-    /** Bumped by the WS job.updated/job.removed events (live.ts). */
-    downloadsVersion: number;
     /** Authoritative queue counters pushed over WS (live.ts). */
     queueStatus: QueueStatusDto | null;
 }) {
@@ -101,6 +99,17 @@ export default function Downloads({
                 setCounts(result.counts);
                 failStreak.current = 0;
                 setStale(false);
+                const activeIds = new Set(result.jobs.map(job => job.id));
+                setExpandedErrors(prev => {
+                    if (prev.size === 0) return prev;
+                    let changed = false;
+                    const next = new Set<number>();
+                    for (const id of prev) {
+                        if (activeIds.has(id)) next.add(id);
+                        else changed = true;
+                    }
+                    return changed ? next : prev;
+                });
             }
         } catch {
             // transient - keep the last page, but flag staleness past a few misses
@@ -116,23 +125,89 @@ export default function Downloads({
     }, [page, status, debouncedQuery]);
 
     useEffect(() => {
-        const timer = setTimeout(() => setDebouncedQuery(query), 300);
+        return () => {
+            requestSeq.current++;
+        };
+    }, []);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setDebouncedQuery(prev => {
+                if (prev !== query) {
+                    setPage(0);
+                }
+                return query;
+            });
+        }, 300);
         return () => clearTimeout(timer);
     }, [query]);
 
     useEffect(() => {
-        load();
+        void load();
     }, [load]);
 
-    // WS job transitions drive the refresh; the slow poll only guards
-    // against a dead socket (stale data is surfaced by the banner above)
+    const loadRef = useRef(load);
+    loadRef.current = load;
     useEffect(() => {
-        if (downloadsVersion === 0) return undefined;
-        const timer = setTimeout(load, 1000);
-        return () => clearTimeout(timer);
-    }, [downloadsVersion, load]);
+        const THROTTLE_MS = 1000;
+        let lastRefreshAt = 0;
+        let trailingTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const scheduleRefresh = () => {
+            const now = Date.now();
+            const remaining = THROTTLE_MS - (now - lastRefreshAt);
+            if (remaining <= 0) {
+                lastRefreshAt = now;
+                void loadRef.current();
+            } else if (trailingTimer === null) {
+                trailingTimer = setTimeout(() => {
+                    trailingTimer = null;
+                    lastRefreshAt = Date.now();
+                    void loadRef.current();
+                }, remaining);
+            }
+        };
+
+        const unsubscribe = subscribeJobEvents(event => {
+            if (event.type === 'job.removed') {
+                setJobs(current => current.filter(job => job.id !== event.jobId));
+                scheduleRefresh();
+                return;
+            }
+            const incoming = event.job;
+            let structuralChange = false;
+            setJobs(current => {
+                const index = current.findIndex(job => job.id === incoming.id);
+                if (index === -1) {
+                    structuralChange = true;
+                    return current;
+                }
+                if (current[index].status !== incoming.status) {
+                    structuralChange = true;
+                }
+                const next = [...current];
+                next[index] = incoming;
+                return next;
+            });
+            if (structuralChange) {
+                scheduleRefresh();
+            }
+        });
+
+        return () => {
+            unsubscribe();
+            if (trailingTimer !== null) {
+                clearTimeout(trailingTimer);
+            }
+        };
+    }, []);
+
     useEffect(() => {
-        const timer = setInterval(load, 30_000);
+        const timer = setInterval(() => {
+            if (document.visibilityState !== 'hidden') {
+                void load();
+            }
+        }, 30_000);
         return () => clearInterval(timer);
     }, [load]);
 
@@ -145,13 +220,18 @@ export default function Downloads({
     }, [total, page]);
 
     useEffect(() => {
+        let alive = true;
         api.sources()
             .then(list => {
+                if (!alive) return;
                 const map: Record<string, string> = {};
                 for (const source of list) map[source.id] = source.label;
                 setSourceLabels(map);
             })
             .catch(() => undefined);
+        return () => {
+            alive = false;
+        };
     }, []);
 
     // close the clean menu on outside click
@@ -169,7 +249,7 @@ export default function Downloads({
     useEscapeKey(() => setMenuOpen(false), menuOpen);
 
     const sourceName = (id: string) => sourceLabels[id] || id;
-    const covers = new Map(library.map(entry => [entry.id, entry]));
+    const covers = useMemo(() => new Map(library.map(entry => [entry.id, entry])), [library]);
     const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
     const current = Math.min(page, pageCount - 1);
 
@@ -368,11 +448,15 @@ export default function Downloads({
         );
     };
 
-    const groups: Array<{ key: string; label: string; jobs: DownloadJobDto[] }> = [
-        { key: 'downloading', label: t('downloads.filterDownloading'), jobs: jobs.filter(job => job.status === 'downloading') },
-        { key: 'queued', label: t('downloads.filterQueued'), jobs: jobs.filter(job => job.status === 'queued') },
-        { key: 'history', label: t('downloads.groupHistory'), jobs: jobs.filter(job => HISTORY_JOB.has(job.status)) }
-    ].filter(group => group.jobs.length > 0);
+    const groups = useMemo<Array<{ key: string; label: string; jobs: DownloadJobDto[] }>>(
+        () =>
+            [
+                { key: 'downloading', label: t('downloads.filterDownloading'), jobs: jobs.filter(job => job.status === 'downloading') },
+                { key: 'queued', label: t('downloads.filterQueued'), jobs: jobs.filter(job => job.status === 'queued') },
+                { key: 'history', label: t('downloads.groupHistory'), jobs: jobs.filter(job => HISTORY_JOB.has(job.status)) }
+            ].filter(group => group.jobs.length > 0),
+        [jobs, t]
+    );
 
     return (
         <div className="space-y-6">
@@ -395,10 +479,7 @@ export default function Downloads({
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <input
                         value={query}
-                        onChange={event => {
-                            setPage(0);
-                            setQuery(event.target.value);
-                        }}
+                        onChange={event => setQuery(event.target.value)}
                         placeholder={t('downloads.filterPlaceholder')}
                         className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-1.5 text-sm outline-none focus:border-accent"
                     />

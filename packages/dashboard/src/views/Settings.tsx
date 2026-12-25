@@ -8,9 +8,10 @@ import type { ProxySettingsDto, ProxyTestResultDto, QueueSettingsDto, SourcesUpd
 import { useCallback, useEffect, useState } from 'react';
 import { ConfirmDialog } from '../components/confirm.js';
 import { useToast } from '../components/toast.js';
-import { Button, Card, Input, SectionTitle, Select, SettingRow, Skeleton, Toggle } from '../components/ui.js';
+import { Button, Card, ErrorBanner, Input, SectionTitle, Select, SettingRow, Skeleton, Toggle } from '../components/ui.js';
 import { LANGUAGES, type TFunction, useI18n } from '../i18n/index.js';
-import { api, formatBytes } from '../lib/api.js';
+import { api, formatBytes, invalidateSourcesCache } from '../lib/api.js';
+import { useUnmounted } from '../lib/hooks.js';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -69,41 +70,61 @@ export default function Settings() {
     const [updateStatus, setUpdateStatus] = useState<SourcesUpdateStatus | null>(null);
     const [updating, setUpdating] = useState(false);
     const [updateMessage, setUpdateMessage] = useState('');
+    const [saving, setSaving] = useState(false);
+    const [loadError, setLoadError] = useState('');
     const toast = useToast();
     const { t, language, setLanguage, formatDate } = useI18n();
+    const unmounted = useUnmounted();
 
     const load = useCallback(async () => {
-        const data = await api.settings();
-        setSettings(data.queue);
-        setDraft(data.queue);
-        setDisk(data.diskUsedBytes);
-        setLanguages(data.preferredLanguages || []);
-        setSavedLanguages(data.preferredLanguages || []);
-        setUseCovers(data.useFirstChapterCovers ?? false);
-        setDetectIncomplete(data.incompleteSourceDetection ?? false);
-        setDetectStalled(data.stalledSourceDetection ?? false);
-        setAutoMigrateExact(data.autoMigrateExactMatch ?? false);
-        setHideAdult(data.hideAdultSources ?? false);
-        setProxy(data.proxy ?? DIRECT_PROXY);
-        setSavedProxy(data.proxy ?? DIRECT_PROXY);
-        setUpdateStatus(await api.sourcesUpdateStatus());
-    }, []);
+        try {
+            const [data, status] = await Promise.all([api.settings(), api.sourcesUpdateStatus()]);
+            if (unmounted.current) return;
+            setSettings(data.queue);
+            setDraft(data.queue);
+            setDisk(data.diskUsedBytes);
+            setLanguages(data.preferredLanguages || []);
+            setSavedLanguages(data.preferredLanguages || []);
+            setUseCovers(data.useFirstChapterCovers ?? false);
+            setDetectIncomplete(data.incompleteSourceDetection ?? false);
+            setDetectStalled(data.stalledSourceDetection ?? false);
+            setAutoMigrateExact(data.autoMigrateExactMatch ?? false);
+            setHideAdult(data.hideAdultSources ?? false);
+            setProxy(data.proxy ?? DIRECT_PROXY);
+            setSavedProxy(data.proxy ?? DIRECT_PROXY);
+            setUpdateStatus(status);
+            setLoadError('');
+        } catch (error) {
+            if (!unmounted.current) {
+                setLoadError((error as Error).message);
+            }
+        }
+    }, [unmounted]);
 
     useEffect(() => {
-        load().catch(() => undefined);
+        void load();
     }, [load]);
 
     /** One save for the whole view: queue settings + language filter. */
     const save = async () => {
+        if (saving) return;
+        setSaving(true);
         try {
             const data = await api.updateSettings({ ...draft, preferredLanguages: languages, proxy });
+            const nextLangs = data.preferredLanguages || [];
+            const nextProxy = data.proxy ?? proxy;
             setSettings(data.queue);
-            setSavedLanguages(data.preferredLanguages || []);
-            setSavedProxy(data.proxy ?? proxy);
+            setDraft(data.queue);
+            setLanguages(nextLangs);
+            setSavedLanguages(nextLangs);
+            setProxy(nextProxy);
+            setSavedProxy(nextProxy);
+            invalidateSourcesCache();
             toast.success(t('settings.saved'));
-            await load();
         } catch (error) {
             toast.error((error as Error).message);
+        } finally {
+            setSaving(false);
         }
     };
 
@@ -175,7 +196,7 @@ export default function Settings() {
 
     const applyHideAdult = async (value: boolean) => {
         setConfirmHideAdult(false);
-        await applyToggle(hideAdult, value, { hideAdultSources: value }, setHideAdult);
+        await applyToggle(hideAdult, value, { hideAdultSources: value }, setHideAdult, () => invalidateSourcesCache());
     };
 
     /** Wipe the finished-job history after confirmation. */
@@ -228,6 +249,9 @@ export default function Settings() {
     const waitForRestart = async (): Promise<boolean> => {
         await sleep(3000);
         for (let attempt = 0; attempt < 30; attempt++) {
+            if (unmounted.current) {
+                return false;
+            }
             try {
                 const response = await fetch('/health');
                 if (response.ok) {
@@ -238,7 +262,9 @@ export default function Settings() {
             }
             await sleep(2000);
         }
-        setUpdateMessage(t('settings.unreachableAfterUpdate'));
+        if (!unmounted.current) {
+            setUpdateMessage(t('settings.unreachableAfterUpdate'));
+        }
         return false;
     };
 
@@ -246,13 +272,19 @@ export default function Settings() {
         return (
             <div className="space-y-6">
                 <SectionTitle>{t('settings.title')}</SectionTitle>
-                <Skeleton className="h-9 w-full max-w-3xl" />
-                <Card className="max-w-3xl space-y-4 p-5">
-                    <Skeleton className="h-4 w-1/2" />
-                    <Skeleton className="h-3 w-2/3" />
-                    <Skeleton className="h-8 w-full" />
-                    <Skeleton className="h-8 w-full" />
-                </Card>
+                {loadError ? (
+                    <ErrorBanner message={loadError} onRetry={() => void load()} />
+                ) : (
+                    <>
+                        <Skeleton className="h-9 w-full max-w-3xl" />
+                        <Card className="max-w-3xl space-y-4 p-5">
+                            <Skeleton className="h-4 w-1/2" />
+                            <Skeleton className="h-3 w-2/3" />
+                            <Skeleton className="h-8 w-full" />
+                            <Skeleton className="h-8 w-full" />
+                        </Card>
+                    </>
+                )}
             </div>
         );
     }
@@ -491,10 +523,10 @@ export default function Settings() {
                         {t('settings.unsavedChanges')}
                     </span>
                     <div className="flex gap-2">
-                        <Button small variant="ghost" onClick={cancel}>
+                        <Button small variant="ghost" onClick={cancel} disabled={saving}>
                             {t('common.cancel')}
                         </Button>
-                        <Button small onClick={save}>
+                        <Button small onClick={save} loading={saving} disabled={saving}>
                             {t('common.save')}
                         </Button>
                     </div>

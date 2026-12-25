@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { LegacyConnector } from './legacy-types.js';
-import { currentAbortSignal, raceAbort } from './shims/abort-scope.js';
+import { abortReason, currentAbortSignal } from './shims/abort-scope.js';
 import { browserEnabled, getPageHTML } from './shims/browser.js';
 import { ConnectorPool } from './shims/connector-pool.js';
 import { installGlobals } from './shims/globals.js';
@@ -174,20 +174,25 @@ export async function createEngine(options: { dataDirectory: string }): Promise<
                 const buffer = await connector.handleConnectorURI(uri);
                 return new Response(new Blob([buffer.data], { type: buffer.mimeType }), { status: 200 });
             }
-            // Legacy connectors stash the real destination headers as x-* (x-referer,
-            // x-cookie, ...) on the Request object; the Electron main process used to
-            // translate them before sending. Route those through HeadlessRequest so the
-            // transformation happens headless - otherwise CDNs receive literal x-*
-            // headers and serve hotlink-protection HTML instead of the image.
-            if (input instanceof Request && [...input.headers.keys()].some(name => name.toLowerCase().startsWith('x-'))) {
+            const LEGACY_PSEUDO_HEADERS = new Set([
+                'x-user-agent',
+                'x-cookie',
+                'x-referer',
+                'x-origin',
+                'x-sec-fetch-dest',
+                'x-sec-fetch-mode',
+                'x-sec-fetch-site'
+            ]);
+            if (input instanceof Request && [...input.headers.keys()].some(name => LEGACY_PSEUDO_HEADERS.has(name.toLowerCase()))) {
                 const bridge = activeRequest as HeadlessRequest;
-                // the legacy bridge cannot take a signal: race it so an aborted
-                // crawl stops waiting (the bridge's own deadline reclaims the
-                // socket) - mirrors the signal merge of the native branch below
                 const scope = currentAbortSignal();
                 const own = init?.signal ?? input.signal;
                 const signal = scope && own ? AbortSignal.any([scope, own]) : (scope ?? own);
-                return signal ? raceAbort(bridge.fetch(input), signal) : bridge.fetch(input);
+                if (signal?.aborted) {
+                    throw abortReason(signal);
+                }
+                const targetRequest = init ? new Request(input, init) : input;
+                return bridge.fetch(targetRequest, undefined, signal);
             }
             // Kill the whole crawl when the owning operation is aborted (see
             // shims/abort-scope.ts): the scope signal rides along every fetch.

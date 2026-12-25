@@ -161,11 +161,22 @@ export function installGlobals(): void {
         Object.assign(globalThis, { createImageBitmap: async () => ({ width: 1, height: 1 }) });
     }
 
-    // Lazy optional dependencies used by some connectors
+    let cryptoJsCache: unknown;
+    let protobufCache: unknown;
     Object.defineProperty(globalThis, 'CryptoJS', {
-        get: () => require(VENDOR_CRYPTO_JS)
+        get: () => {
+            if (cryptoJsCache === undefined) {
+                cryptoJsCache = require(VENDOR_CRYPTO_JS);
+            }
+            return cryptoJsCache;
+        }
     });
     Object.defineProperty(globalThis, 'protobuf', {
-        get: () => require('protobufjs')
+        get: () => {
+            if (protobufCache === undefined) {
+                protobufCache = require('protobufjs');
+            }
+            return protobufCache;
+        }
     });
 }

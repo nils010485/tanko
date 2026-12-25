@@ -24,6 +24,7 @@ import { useI18n } from '../i18n/index.js';
 import { api, apiErrorText, RequestError } from '../lib/api.js';
 import { useEscapeKey, useOnSourcesVersion, useUnmounted } from '../lib/hooks.js';
 import { hideBrokenSources, recheckAllSources, sourceRank, statusLabel } from '../lib/sources.js';
+import { safeStorage } from '../lib/storage.js';
 
 /** Canonical URL of a search result, when the connector exposes one (some use
  *  the manga id itself as a link). */
@@ -181,8 +182,9 @@ export default function Discover({
     useEffect(() => {
         refreshSources()
             .then(list => {
+                if (unmounted.current) return;
                 const visible = list.filter(source => !source.hidden);
-                const lastUsed = localStorage.getItem(LAST_SOURCE_KEY);
+                const lastUsed = safeStorage.get(LAST_SOURCE_KEY);
                 const preferred =
                     visible.find(source => source.id === lastUsed) ||
                     visible.find(source => source.kind === 'native') ||
@@ -222,19 +224,19 @@ export default function Discover({
     }, []);
 
     useOnSourcesVersion(sourcesVersion, refreshSources);
-    // close the combobox / the suggestions when clicking outside
     useEffect(() => {
+        if (!comboOpen && !suggestOpen) return undefined;
         const onClick = (event: MouseEvent) => {
-            if (comboRef.current && !comboRef.current.contains(event.target as Node)) {
+            if (comboOpen && comboRef.current && !comboRef.current.contains(event.target as Node)) {
                 setComboOpen(false);
             }
-            if (searchWrapRef.current && !searchWrapRef.current.contains(event.target as Node)) {
+            if (suggestOpen && searchWrapRef.current && !searchWrapRef.current.contains(event.target as Node)) {
                 setSuggestOpen(false);
             }
         };
         document.addEventListener('mousedown', onClick);
         return () => document.removeEventListener('mousedown', onClick);
-    }, []);
+    }, [comboOpen, suggestOpen]);
 
     // stop the global-search polling loop and the server-side fan-out on unmount
     // biome-ignore lint/correctness/useExhaustiveDependencies: unmount-only cleanup; the helpers read refs
@@ -250,17 +252,23 @@ export default function Discover({
             }
         };
     }, []);
-    // close the chapters / page-preview / follow dialogs with Escape
-    const closeModals = useCallback(() => {
-        setSelected(null);
-        previewSeq.current++;
-        setPreview(null);
-        setPreviewLoading(false);
-        setFollowTarget(null);
-        setDuplicate(null);
-        setCompare(null);
-    }, []);
-    useEscapeKey(closeModals, selected !== null || preview !== null || previewLoading || followTarget !== null || duplicate !== null || compare !== null);
+    const closeTopModal = useCallback(() => {
+        if (preview !== null || previewLoading) {
+            previewSeq.current++;
+            setPreview(null);
+            setPreviewLoading(false);
+        } else if (duplicate !== null) {
+            setDuplicate(null);
+        } else if (followTarget !== null) {
+            setFollowTarget(null);
+        } else if (compare !== null) {
+            setCompare(null);
+        } else if (selected !== null) {
+            chaptersSeq.current++;
+            setSelected(null);
+        }
+    }, [preview, previewLoading, duplicate, followTarget, compare, selected]);
+    useEscapeKey(closeTopModal, selected !== null || preview !== null || previewLoading || followTarget !== null || duplicate !== null || compare !== null);
 
     const matchingSources = useMemo(() => {
         const base = showHidden ? sources : sources.filter(source => !source.hidden);
@@ -270,9 +278,16 @@ export default function Discover({
     }, [sources, sourceQuery, showHidden]);
     const visibleSources = useMemo(() => matchingSources.slice(0, 40), [matchingSources]);
 
-    const currentSource = sources.find(source => source.id === sourceId);
-    const hiddenCount = sources.filter(source => source.hidden).length;
-    const brokenCount = sources.filter(source => source.health === 'error' && !source.hidden).length;
+    const currentSource = useMemo(() => sources.find(source => source.id === sourceId), [sources, sourceId]);
+    const { hiddenCount, brokenCount } = useMemo(() => {
+        let hidden = 0;
+        let broken = 0;
+        for (const source of sources) {
+            if (source.hidden) hidden++;
+            else if (source.health === 'error') broken++;
+        }
+        return { hiddenCount: hidden, brokenCount: broken };
+    }, [sources]);
 
     const hideBroken = async () => {
         setHidingBroken(true);
@@ -339,8 +354,9 @@ export default function Discover({
     // their cache/endpoint allows and groups render progressively
     const runGlobalSearch = async (explicitQuery?: string) => {
         const searched = (explicitQuery ?? query).trim();
-        if (globalSearching || !searched) return;
+        if (!searched) return;
         const run = ++globalSeq.current;
+        cancelGlobalJob();
         searchAbort.current?.abort(); // the global search replaces an in-flight single-source one
         ++searchSeq.current; // …which must not reset the state when its fetch aborts
         setSearching(false);
@@ -355,11 +371,11 @@ export default function Discover({
         setCompare(null);
         try {
             const { jobId, targets } = await api.searchAll(searched);
-            globalJobId.current = jobId;
             if (run !== globalSeq.current) {
-                cancelGlobalJob(); // stopped or replaced while starting
+                void api.cancelGlobalSearch(jobId).catch(() => undefined);
                 return;
             }
+            globalJobId.current = jobId;
             setGlobalStatus({ jobId, query: searched, total: targets, completed: 0, done: false, results: [] });
             let pollFailures = 0;
             let since = 0;
@@ -371,8 +387,14 @@ export default function Discover({
                 let status: GlobalSearchStatusDto | null = null;
                 try {
                     status = await api.globalSearch(jobId, since);
+                    if (run !== globalSeq.current) {
+                        return;
+                    }
                     pollFailures = 0;
                 } catch (error) {
+                    if (run !== globalSeq.current) {
+                        return;
+                    }
                     // 404 = the server purged the job (restart): keep what we have
                     if (error instanceof RequestError && error.status === 404) {
                         return;

@@ -57,6 +57,9 @@ const MAX_NEGATIVE_CACHE_MS = 15 * 60_000;
 /** Pause between the two solve attempts: a CF rate-limit page needs a moment. */
 const SOLVE_RETRY_PAUSE_MS = 3000;
 
+const MAX_SESSIONS = 8;
+const IN_PAGE_FETCH_TIMEOUT_MS = 60_000;
+
 interface Session {
     page: Page;
     expiresAt: number;
@@ -69,12 +72,11 @@ interface SolveFailure {
 }
 
 const sessions = new Map<string, Session>();
+const closingPages = new Set<Page>();
 const inflight = new Map<string, Promise<Page>>();
 const solveFailures = new Map<string, SolveFailure>();
 /** Global solve serialization, kept separate from the per-origin dedupe. */
 let solveQueue: Promise<unknown> = Promise.resolve();
-/** Captures navigate the shared session page: one at a time, all origins. */
-let captureQueue: Promise<unknown> = Promise.resolve();
 
 /** Shared guard: every exported transport needs the optional browser backend. */
 function requireBrowser(): void {
@@ -91,7 +93,9 @@ function evict(origin: string, closeAfterMs = GRACE_CLOSE_MS): void {
         return;
     }
     sessions.delete(origin);
+    closingPages.add(session.page);
     const timer = setTimeout(() => {
+        closingPages.delete(session.page);
         void session.page
             .close()
             .catch(() => undefined)
@@ -220,7 +224,7 @@ export async function openSolvedPage(origin: string, url: string, timeoutMs = SO
     };
     page.on('response', onResponse);
     try {
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: Math.min(timeoutMs, 20_000) });
         // poll instead of one fixed wait: Turnstile auto-solve takes ~7-9s
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
@@ -266,6 +270,8 @@ function queuedSolve(origin: string, url: string): Promise<Page> {
 async function getSession(origin: string, url: string): Promise<Page> {
     const cached = sessions.get(origin);
     if (cached && cached.expiresAt > Date.now() && cached.page.browser().connected && !cached.page.isClosed()) {
+        sessions.delete(origin);
+        sessions.set(origin, cached);
         return cached.page;
     }
     if (cached) {
@@ -281,6 +287,13 @@ async function getSession(origin: string, url: string): Promise<Page> {
     let pending = inflight.get(origin);
     if (!pending) {
         pending = queuedSolve(origin, url).then(page => {
+            while (sessions.size >= MAX_SESSIONS) {
+                const oldest = sessions.keys().next().value;
+                if (oldest === undefined) {
+                    break;
+                }
+                evict(oldest);
+            }
             sessions.set(origin, { page, expiresAt: Date.now() + BROWSER_SESSION_MS });
             solveFailures.delete(origin);
             // idle expiry: a session nobody revisits must not hold a tab forever
@@ -294,7 +307,12 @@ async function getSession(origin: string, url: string): Promise<Page> {
             return page;
         });
         inflight.set(origin, pending);
-        const cleanup = () => inflight.delete(origin);
+        const currentPending = pending;
+        const cleanup = () => {
+            if (inflight.get(origin) === currentPending) {
+                inflight.delete(origin);
+            }
+        };
         pending.then(cleanup, cleanup);
     }
     return pending;
@@ -333,8 +351,8 @@ async function withSession<T>(origin: string, url: string, fn: (page: Page) => P
 /** Run fetch() inside the given page context (private helper). */
 async function evaluateFetch(page: Page, url: string, init: { method?: string; headers?: Record<string, string>; body?: string }): Promise<BrowserResponse> {
     return page.evaluate(
-        async (requestUrl, requestInit) => {
-            const response = await fetch(requestUrl, requestInit);
+        async (requestUrl, requestInit, timeoutMs) => {
+            const response = await fetch(requestUrl, { ...requestInit, signal: AbortSignal.timeout(timeoutMs) });
             return {
                 status: response.status,
                 ok: response.ok,
@@ -343,7 +361,8 @@ async function evaluateFetch(page: Page, url: string, init: { method?: string; h
             };
         },
         url,
-        init
+        init,
+        IN_PAGE_FETCH_TIMEOUT_MS
     );
 }
 
@@ -370,33 +389,33 @@ export async function browserFetchBinary(origin: string, url: string): Promise<{
         origin,
         url,
         page =>
-            page.evaluate(async requestUrl => {
-                const response = await fetch(requestUrl);
-                const bytes = new Uint8Array(await response.arrayBuffer());
-                let binary = '';
-                for (let i = 0; i < bytes.length; i += 0x8000) {
-                    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-                }
-                return { status: response.status, mime: response.headers.get('content-type') || 'image/', base64: btoa(binary) };
-            }, url),
+            page.evaluate(
+                async (requestUrl, timeoutMs) => {
+                    const response = await fetch(requestUrl, { signal: AbortSignal.timeout(timeoutMs) });
+                    if (response.status === 403 || response.status === 503) {
+                        return { status: response.status, mime: response.headers.get('content-type') || 'text/html', base64: '' };
+                    }
+                    const bytes = new Uint8Array(await response.arrayBuffer());
+                    let binary = '';
+                    for (let i = 0; i < bytes.length; i += 0x8000) {
+                        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+                    }
+                    return { status: response.status, mime: response.headers.get('content-type') || 'application/octet-stream', base64: btoa(binary) };
+                },
+                url,
+                IN_PAGE_FETCH_TIMEOUT_MS
+            ),
         // no text body to inspect on the binary path: status alone decides
         result => result.status === 403 || result.status === 503
     );
-    return { status: result.status, mime: result.mime, data: new Uint8Array(Buffer.from(result.base64, 'base64')) };
+    return { status: result.status, mime: result.mime, data: Buffer.from(result.base64, 'base64') };
 }
-/**
- * Readers that decode their pages client-side (blob: URLs, obfuscated ajax
- * keys) hide the image list from the DOM - but the reader still has to fetch
- * the real images. Render `url` on the session page and collect every image
- * URL seen in a response body or a request, deduped and index-sorted.
- * Captures are serialized: they navigate the shared per-origin page.
- */
 /** Default capture pattern (Madara themes): group 1 = page order index. */
 const CAPTURE_IMAGE_PATTERN = /https?:\/\/[^\s"'\\]+?\/image_(\d+)\.(?:jpe?g|png|webp|avif)/gi;
 
 export async function browserCapturePageImages(origin: string, url: string, timeoutMs = 30_000, imagePattern?: RegExp): Promise<string[]> {
     requireBrowser();
-    const run = async (page: Page): Promise<string[]> => {
+    const run = async (sessionPage: Page): Promise<string[]> => {
         const seen = new Map<number, string>();
         const pattern = imagePattern ?? CAPTURE_IMAGE_PATTERN;
         const collect = (text: string): void => {
@@ -404,6 +423,7 @@ export async function browserCapturePageImages(origin: string, url: string, time
                 seen.set(Number(match[1]), match[0].replace(/\\/g, ''));
             }
         };
+        const page = await openPage(sessionPage.browser());
         const onRequest = (request: { url(): string }): void => collect(request.url());
         const onResponse = (response: { url(): string; text(): Promise<string> }): void => {
             // the full list arrives in an ajax JSON payload; DOM requests only
@@ -434,20 +454,18 @@ export async function browserCapturePageImages(origin: string, url: string, time
         } finally {
             page.off('request', onRequest);
             page.off('response', onResponse);
+            await page.close().catch(() => undefined);
         }
         return [...seen.entries()].sort((a, b) => a[0] - b[0]).map(([, imageUrl]) => imageUrl);
     };
-    // navigate the shared session page one capture at a time; an empty
-    // capture smells like an expired clearance: evict and retry once
-    const queued = captureQueue.catch(() => undefined).then(() => withSession(origin, url, run, images => images.length === 0));
-    captureQueue = queued.catch(() => undefined);
-    return queued;
+    return withSession(origin, url, run, images => images.length === 0);
 }
 
 /** Drop every solved session (called by closeBrowser on shutdown). */
 export async function disposeSessions(): Promise<void> {
-    const pages = [...sessions.values()].map(session => session.page);
+    const pages = [...[...sessions.values()].map(session => session.page), ...closingPages];
     sessions.clear();
+    closingPages.clear();
     solveFailures.clear();
     inflight.clear();
     await Promise.all(pages.map(page => page.close().catch(() => undefined)));

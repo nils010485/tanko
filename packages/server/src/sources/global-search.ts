@@ -9,7 +9,7 @@
  * silently dropped. The dashboard polls get() for progressive results.
  */
 
-import type { MangaInfo, SourceAdapter } from '@tanko/core';
+import { type MangaInfo, type SourceAdapter, withAbortScope } from '@tanko/core';
 import type { GlobalSearchSourceResultDto, GlobalSearchStatusDto, MangaDto } from '@tanko/shared';
 import { mangaLanguagesAllowed, sourceUsable } from '../languages.js';
 
@@ -44,7 +44,7 @@ export function selectSourceSearchResults(
     const allowed = [...unique.values()].filter(manga => mangaLanguagesAllowed(manga.languages, preferred));
     return {
         total: allowed.length,
-        hiddenByLanguage: mangas.filter(manga => !mangaLanguagesAllowed(manga.languages, preferred)).length,
+        hiddenByLanguage: unique.size - allowed.length,
         mangas: allowed.slice(0, cap).map(manga => ({
             sourceId,
             id: manga.id,
@@ -199,23 +199,28 @@ export class GlobalSearchService {
             }
             const budget = Math.max(1, Math.min(sourceTimeout, deadline - Date.now()));
             const preferred = this.opts.getPreferredLanguages?.() || [];
-            const mangas = await new Promise<MangaInfo[]>((resolve, reject) => {
-                const timer = setTimeout(() => {
-                    timedOut = true;
-                    reject(new Error('source search timed out'));
-                }, budget);
-                timer.unref();
-                adapter.searchMangas(job.query, { languages: preferred }).then(
-                    value => {
-                        clearTimeout(timer);
-                        resolve(value);
-                    },
-                    error => {
-                        clearTimeout(timer);
-                        reject(error);
-                    }
-                );
-            });
+            const mangas = await withAbortScope(
+                scope =>
+                    new Promise<MangaInfo[]>((resolve, reject) => {
+                        const timer = setTimeout(() => {
+                            timedOut = true;
+                            const reason = new Error('source search timed out');
+                            scope.abort(reason);
+                            reject(reason);
+                        }, budget);
+                        timer.unref();
+                        adapter.searchMangas(job.query, { languages: preferred }).then(
+                            value => {
+                                clearTimeout(timer);
+                                resolve(value);
+                            },
+                            error => {
+                                clearTimeout(timer);
+                                reject(error);
+                            }
+                        );
+                    })
+            );
             job.results.push({
                 sourceId: target.id,
                 sourceLabel: target.label,

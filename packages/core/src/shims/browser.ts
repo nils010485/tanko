@@ -8,7 +8,8 @@
  * Enabled whenever a Chromium binary is detected - the Docker image ships one.
  */
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Browser, Page } from 'puppeteer-core';
@@ -186,6 +187,7 @@ export interface BrowserProxy {
 
 let browserProxy: BrowserProxy | undefined;
 let pageCredentials: { username: string; password: string } | undefined;
+let savedDisplayBeforeLaunch: { active: boolean; previous: string | undefined } = { active: false, previous: undefined };
 
 function proxyKey(proxy: BrowserProxy | undefined): string {
     return proxy ? `${proxy.username ?? ''}:${proxy.password ?? ''}@${proxy.url}` : '';
@@ -211,8 +213,9 @@ function killOrphanedLaunch(): Promise<void> {
     }
     return new Promise(resolve => {
         execFile('pkill', ['-f', 'user-data-dir=/tmp/lighthouse.'], () => {
-            removeStaleLaunchProfiles();
-            resolve();
+            void removeStaleLaunchProfiles()
+                .catch(() => undefined)
+                .finally(resolve);
         });
     });
 }
@@ -226,18 +229,28 @@ function isAlive(pid: number): boolean {
     }
 }
 
-function removeStaleLaunchProfiles(): void {
-    for (const entry of readdirSync(tmpdir())) {
+async function removeStaleLaunchProfiles(): Promise<void> {
+    let entries: string[];
+    try {
+        entries = await readdir(tmpdir());
+    } catch {
+        return;
+    }
+    for (const entry of entries) {
         if (!entry.startsWith('lighthouse.')) {
             continue;
         }
         const dir = path.join(tmpdir(), entry);
         const pidFile = path.join(dir, 'chrome.pid');
-        const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : Number.NaN;
-        if (Number.isInteger(pid) && pid > 0 && isAlive(pid)) {
-            continue;
+        try {
+            const pid = existsSync(pidFile) ? Number(await readFile(pidFile, 'utf8')) : Number.NaN;
+            if (Number.isInteger(pid) && pid > 0 && isAlive(pid)) {
+                continue;
+            }
+            await rm(dir, { recursive: true, force: true });
+        } catch {
+            /* ignore */
         }
-        rmSync(dir, { recursive: true, force: true });
     }
 }
 
@@ -329,9 +342,11 @@ async function launch(): Promise<Browser> {
             headless: 'auto',
             customConfig: { chromePath: executablePath, chromeFlags: args },
             ...(credentials ? { proxy: credentials } : {}), // authenticates every page it opens
-            turnstile: true
+            turnstile: false
         } as unknown as Parameters<typeof connect>[0]);
         containPageSetupRejections(page);
+        await (page as unknown as Page)?.close?.().catch(() => undefined);
+        savedDisplayBeforeLaunch = { active: true, previous: displayBefore };
         activeBackend = 'stealth';
         return browser as unknown as Browser;
     } catch (error) {
@@ -353,22 +368,33 @@ export async function getBrowser(): Promise<Browser> {
     while (closing) {
         await closing;
     }
-    // relaunch when the previous browser process died (connected === false)
-    const cached = browserPromise ? await browserPromise.catch(() => undefined) : undefined;
+    const current = browserPromise;
+    const cached = current ? await current.catch(() => undefined) : undefined;
     if (cached?.connected) {
         return cached;
     }
-    browserPromise = launch()
+    if (browserPromise && browserPromise !== current) {
+        return browserPromise;
+    }
+    const launched = launch()
         .then(browser => {
             lastError = undefined;
+            (browser as unknown as { on?: (event: string, listener: () => void) => void }).on?.('disconnected', () => {
+                if (browserPromise === launched) {
+                    browserPromise = undefined;
+                }
+            });
             return browser;
         })
         .catch(error => {
-            browserPromise = undefined; // allow retry on next call
+            if (browserPromise === launched) {
+                browserPromise = undefined;
+            }
             lastError = `launch failed (backend: ${browserBackend()}): ${chromiumFailureReason(String((error as Error)?.message || error))}`;
             throw error;
         });
-    return browserPromise;
+    browserPromise = launched;
+    return launched;
 }
 
 /** One page on the shared browser for the duration of fn: the browser is
@@ -434,4 +460,9 @@ async function shutdown(): Promise<void> {
     // a remote browser is shared: releasing the connection keeps it running
     const closed = (BROWSER_URL ? browser.disconnect() : browser.close()).catch(() => undefined);
     await Promise.race([closed, new Promise<void>(resolve => setTimeout(resolve, EXIT_TIMEOUT_MS).unref?.())]);
+    if (savedDisplayBeforeLaunch.active) {
+        const previous = savedDisplayBeforeLaunch.previous;
+        savedDisplayBeforeLaunch = { active: false, previous: undefined };
+        releaseStartedDisplay(previous);
+    }
 }

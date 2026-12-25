@@ -65,6 +65,7 @@ export class ComickConnector implements SourceAdapter {
     readonly tags = ['manga', 'multi-lingual'];
     readonly url = MIRROR;
 
+    private static readonly MAX_ART_CACHE = 500;
     private readonly artComicCache = new Map<string, ArtComic>();
 
     async initialize(): Promise<void> {
@@ -135,6 +136,7 @@ export class ComickConnector implements SourceAdapter {
             signal: AbortSignal.timeout(60000)
         });
         if (!response.ok) {
+            await response.body?.cancel().catch(() => undefined);
             if (attempt < 3 && (response.status === 429 || response.status === 403 || response.status >= 500)) {
                 await new Promise(resolve => setTimeout(resolve, 2000 * 2 ** attempt));
                 return this._fetchPageImage(url, attempt + 1);
@@ -161,6 +163,8 @@ export class ComickConnector implements SourceAdapter {
     private async _findArtComic(manga: MangaInfo): Promise<ArtComic | undefined> {
         const cached = this.artComicCache.get(manga.id);
         if (cached) {
+            this.artComicCache.delete(manga.id);
+            this.artComicCache.set(manga.id, cached);
             return cached;
         }
         const url = new URL('/api/search', MIRROR);
@@ -176,27 +180,34 @@ export class ComickConnector implements SourceAdapter {
             (devSlug ? candidates.find(item => item.slug?.toLowerCase() === devSlug) : undefined) ||
             candidates.find(item => item.title?.toLowerCase() === manga.title.toLowerCase());
         if (match) {
+            if (this.artComicCache.size >= ComickConnector.MAX_ART_CACHE) {
+                const oldest = this.artComicCache.keys().next().value;
+                if (oldest !== undefined) {
+                    this.artComicCache.delete(oldest);
+                }
+            }
             this.artComicCache.set(manga.id, match);
         }
         return match;
     }
 
-    /** art chapter-list: all languages mixed -> filter, paginate to last_page. */
     private async _artChapters(art: ArtComic): Promise<ChapterInfo[]> {
+        const MAX_PAGES = 50;
         const chapters: ChapterInfo[] = [];
         const seen = new Set<string>();
-        for (let page = 1; ; page++) {
+        for (let page = 1; page <= MAX_PAGES; page++) {
             const url = new URL(`/api/comics/${art.slug}/chapter-list`, MIRROR);
             url.searchParams.set('page', String(page));
             const response = await this._fetchJson<ArtChapterListResponse>(url);
-            for (const chapter of response.data || []) {
+            const rows = response.data || [];
+            for (const chapter of rows) {
                 if (chapter.lang !== CHAPTER_LANG || !chapter.hid || !chapter.chap) {
                     continue;
                 }
                 this._addChapter(chapters, seen, chapter, `${MIRROR}/comic/${art.slug}/${chapter.hid}-chapter-${chapter.chap}-${chapter.lang}`);
             }
             const totalPages = response.pagination?.last_page || 1;
-            if (page >= totalPages) {
+            if (page >= totalPages || rows.length === 0) {
                 break;
             }
         }
@@ -296,7 +307,9 @@ export class ComickConnector implements SourceAdapter {
             if (response && response.status === 404) {
                 throw new SourceError(`Chapitre absent du miroir ${MIRROR} (catalogues dev/art divergents)`, this.id);
             }
-            await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
+            if (attempt < 2) {
+                await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)));
+            }
         }
         if (browserEnabled()) {
             const rendered = await getPageHTML(url, 30_000).catch(() => undefined);
@@ -328,7 +341,7 @@ export class ComickConnector implements SourceAdapter {
             throw error instanceof SourceError ? error : new SourceError(`GET ${url.pathname} failed`, this.id, error);
         }
         const body = await response.text().catch(() => '');
-        const shell = body.startsWith('<!DOCTYPE') || body.startsWith('<html');
+        const shell = /^\s*<(?:!doctype|html)\b/i.test(body);
         if (response.ok && !shell) {
             try {
                 return JSON.parse(body) as T;

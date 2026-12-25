@@ -89,7 +89,8 @@ export function SourcePickerDialog({
                                             score: 1
                                         })
                                     }
-                                    loading={migratingTo === alternative.sourceId}
+                                    disabled={migratingTo !== null}
+                                    loading={migratingTo === `${alternative.sourceId}:${alternative.mangaId}`}
                                 >
                                     {t('series.linkedMigrate')}
                                 </Button>
@@ -178,7 +179,12 @@ export function SourcePickerDialog({
                                     <span>{t('series.changeSourceMatch', { n: Math.round((alternative.score ?? 0) * 100) })}</span>
                                 </div>
                             </div>
-                            <Button small onClick={() => onMigrate(alternative)} loading={migratingTo === alternative.sourceId}>
+                            <Button
+                                small
+                                onClick={() => onMigrate(alternative)}
+                                disabled={migratingTo !== null}
+                                loading={migratingTo === `${alternative.sourceId}:${alternative.mangaId}`}
+                            >
                                 {t('library.migrate')}
                             </Button>
                         </div>

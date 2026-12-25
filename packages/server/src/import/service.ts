@@ -295,13 +295,15 @@ export class ImportService {
                     throw new Error(`Aucune série détectée dans ${job.root} (montage absent ou dossier vide ?)`);
                 }
                 const now = this.now();
-                const insert = this.sql.prepare(
-                    `INSERT INTO import_series (job_id, path, name, needle, chapter_count, status, updated_at)
-                     VALUES (?, ?, ?, ?, ?, 'pending', ?)`
-                );
-                for (const series of scan.series) {
-                    insert.run(jobId, series.path, series.name, series.metaName || null, series.chapterCount, now);
-                }
+                this.opts.db.transaction(() => {
+                    const insert = this.sql.prepare(
+                        `INSERT INTO import_series (job_id, path, name, needle, chapter_count, status, updated_at)
+                         VALUES (?, ?, ?, ?, ?, 'pending', ?)`
+                    );
+                    for (const series of scan.series) {
+                        insert.run(jobId, series.path, series.name, series.metaName || null, series.chapterCount, now);
+                    }
+                });
                 this._setStatus(jobId, 'matching');
             }
             this.updateProgress(jobId, 'match');

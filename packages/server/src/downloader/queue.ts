@@ -10,12 +10,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { SourceAdapter, SourceRegistry } from '@tanko/core';
 import type { DownloadJobDto, DownloadStatus, QueueSettingsDto, QueueStatusDto } from '@tanko/shared';
-import JSZip from 'jszip';
 import { addColumn, type Database } from '../db.js';
 import { makeQueries, ownershipGuard } from '../library/context.js';
 import { jobChapterNotLostSql, jobEntryActiveSql } from '../library/rows.js';
 import type { EventBus } from '../ws.js';
-import { finalizeCbz } from './archive.js';
+import { StreamingCbzWriter } from './archive.js';
 import { downloadChapterPages } from './chapter-download.js';
 import { getPageListWithRetries } from './pages.js';
 import type { ChapterPaths } from './paths.js';
@@ -94,6 +93,7 @@ export interface JobRow {
 export class DownloadQueue {
     private readonly gate: DomainGate;
     private readonly cancelFlags = new Map<number, boolean>();
+    private readonly jobAborts = new Map<number, AbortController>();
     private paused = false;
     /** Whether the library table exists in this database - downloads can run
      *  standalone (no library ever initialised), in which case the
@@ -136,46 +136,66 @@ export class DownloadQueue {
             chapterTitle: string;
             entryId?: number;
         }>
-    ): { added: number; skipped: number; retried: number } {
+    ): { added: number; skipped: number; retried: number; queuedIds: string[] } {
         let added = 0;
         let skipped = 0;
         let retried = 0;
+        const queuedIds: string[] = [];
+        if (chapters.length === 0) {
+            return { added, skipped, retried, queuedIds };
+        }
         const now = new Date().toISOString();
-        for (const chapter of chapters) {
-            const existing = this.opts.db.db
-                .prepare('SELECT id, status, entry_id FROM download_jobs WHERE source_id = ? AND manga_id = ? AND chapter_id = ?')
-                .get(chapter.sourceId, chapter.mangaId, chapter.chapterId) as { id: number; status: DownloadStatus; entry_id: number | null } | undefined;
-
-            if (existing && ACTIVE_STATUSES.has(existing.status)) {
-                // active duplicate: still backfill its entry link when it was queued before the manga was followed
-                if (existing.entry_id === null && chapter.entryId != null) {
-                    this.opts.db.db.prepare('UPDATE download_jobs SET entry_id = ? WHERE id = ?').run(chapter.entryId, existing.id);
-                }
-                skipped++;
-                continue;
-            }
-            if (existing) {
-                // failed/cancelled job -> requeue (and link it to the library entry if it wasn't)
-                this.opts.db.db
-                    .prepare(
-                        'UPDATE download_jobs SET status = ?, error = NULL, progress = 0, pages_done = 0, auto_retries = 0, entry_id = COALESCE(?, entry_id), updated_at = ? WHERE id = ?'
-                    )
-                    .run('queued', chapter.entryId ?? null, now, existing.id);
-                retried++;
-                continue;
-            }
-            this.opts.db.db
-                .prepare(
-                    `INSERT INTO download_jobs
+        this.opts.db.transaction(() => {
+            const selectExisting = this.opts.db.prepare(
+                'SELECT id, status, entry_id FROM download_jobs WHERE source_id = ? AND manga_id = ? AND chapter_id = ?'
+            );
+            const backfillEntry = this.opts.db.prepare('UPDATE download_jobs SET entry_id = ? WHERE id = ?');
+            const requeueExisting = this.opts.db.prepare(
+                'UPDATE download_jobs SET status = ?, error = NULL, progress = 0, pages_done = 0, auto_retries = 0, entry_id = COALESCE(?, entry_id), updated_at = ? WHERE id = ?'
+            );
+            const insertJob = this.opts.db.prepare(
+                `INSERT INTO download_jobs
                     (entry_id, source_id, manga_id, chapter_id, manga_title, chapter_title, status, progress, pages_total, pages_done, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, 0, 0, ?, ?)`
-                )
-                .run(chapter.entryId ?? null, chapter.sourceId, chapter.mangaId, chapter.chapterId, chapter.mangaTitle, chapter.chapterTitle, now, now);
-            added++;
-        }
+            );
+            for (const chapter of chapters) {
+                const existing = selectExisting.get(chapter.sourceId, chapter.mangaId, chapter.chapterId) as
+                    | { id: number; status: DownloadStatus; entry_id: number | null }
+                    | undefined;
+
+                if (existing && ACTIVE_STATUSES.has(existing.status)) {
+                    if (existing.entry_id === null && chapter.entryId != null) {
+                        backfillEntry.run(chapter.entryId, existing.id);
+                    }
+                    if (existing.status === 'queued' || existing.status === 'downloading') {
+                        queuedIds.push(chapter.chapterId);
+                    }
+                    skipped++;
+                    continue;
+                }
+                if (existing) {
+                    requeueExisting.run('queued', chapter.entryId ?? null, now, existing.id);
+                    queuedIds.push(chapter.chapterId);
+                    retried++;
+                    continue;
+                }
+                insertJob.run(
+                    chapter.entryId ?? null,
+                    chapter.sourceId,
+                    chapter.mangaId,
+                    chapter.chapterId,
+                    chapter.mangaTitle,
+                    chapter.chapterTitle,
+                    now,
+                    now
+                );
+                queuedIds.push(chapter.chapterId);
+                added++;
+            }
+        });
         this._schedule();
         this._publishStatus();
-        return { added, skipped, retried };
+        return { added, skipped, retried, queuedIds };
     }
 
     /** One page of jobs (active first) + total matching rows + per-status counts. */
@@ -230,9 +250,14 @@ export class DownloadQueue {
         }
         if (row.status === 'downloading') {
             this.cancelFlags.set(jobId, true);
+            this.jobAborts.get(jobId)?.abort(new Error('cancelled'));
             return true;
         }
         return false;
+    }
+
+    removeFailedForEntry(entryId: number): number {
+        return this._deleteFinished("entry_id = ? AND status = 'failed'", [entryId]);
     }
 
     /** Requeue every failed job whose entry (when tracked) still downloads
@@ -306,13 +331,20 @@ export class DownloadQueue {
      *  updated_at guards in the WHERE clause make it idempotent: overlapping
      *  sweeps or a status change mid-loop cannot double-requeue a row. */
     private _requeueIfDue(row: { id: number }, delay: number): number {
-        return Number(
-            this.opts.db.db
+        const changes = Number(
+            this.opts.db
                 .prepare(
                     "UPDATE download_jobs SET status = 'queued', error = NULL, progress = 0, pages_done = 0, auto_retries = auto_retries + 1, updated_at = ? WHERE id = ? AND status = 'failed' AND updated_at < ?"
                 )
                 .run(new Date().toISOString(), row.id, new Date(Date.now() - delay).toISOString()).changes
         );
+        if (changes > 0) {
+            const updated = this.opts.db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(row.id) as unknown as JobRow | undefined;
+            if (updated) {
+                this.opts.events.publish({ type: 'job.updated', job: this._toDto(updated) });
+            }
+        }
+        return changes;
     }
 
     /** Exhausted-ladder jobs (auto_retries >= AUTO_RETRY_MAX): one attempt
@@ -504,6 +536,10 @@ export class DownloadQueue {
             clearInterval(this.pruneTimer);
             this.pruneTimer = undefined;
         }
+        for (const [id, controller] of this.jobAborts) {
+            this.cancelFlags.set(id, true);
+            controller.abort(new Error('cancelled'));
+        }
         if (this.retryTimer) {
             clearInterval(this.retryTimer);
             this.retryTimer = undefined;
@@ -533,6 +569,8 @@ export class DownloadQueue {
                 UNIQUE(source_id, manga_id, chapter_id)
             );
             CREATE INDEX IF NOT EXISTS idx_download_jobs_status_source ON download_jobs(status, source_id);
+            CREATE INDEX IF NOT EXISTS idx_download_jobs_entry_chapter ON download_jobs(entry_id, chapter_id, status);
+            CREATE INDEX IF NOT EXISTS idx_download_jobs_entry_status ON download_jobs(entry_id, status);
             DROP INDEX IF EXISTS idx_download_jobs_status; -- old installs: covered by the composite
         `);
         // older installs: add the auto-retry counter
@@ -629,6 +667,9 @@ export class DownloadQueue {
     }
 
     private async _runJob(row: JobRow): Promise<void> {
+        const abortController = new AbortController();
+        this.jobAborts.set(row.id, abortController);
+        let writer: StreamingCbzWriter | undefined;
         try {
             const source = await this.opts.registry.get(row.source_id);
             if (!source) {
@@ -663,35 +704,39 @@ export class DownloadQueue {
             }
 
             this._update(row.id, { pages_total: pages.length });
-            const zip = isCbz ? new JSZip() : undefined;
+            writer = isCbz ? new StreamingCbzWriter(paths) : undefined;
             if (!isCbz) {
                 // an interrupted img chapter resumes in its existing directory
                 // (alternate name included) instead of forking a second folder
                 if (paths.existing) {
                     paths.directory = paths.existing;
                 }
-                fs.mkdirSync(paths.directory, { recursive: true });
+                await fs.promises.mkdir(paths.directory, { recursive: true });
             }
-            const { mode, pageCount } = await this._downloadPages(row, pages, source, paths, zip);
-            if (mode === 'cbz' && zip) {
-                await finalizeCbz(zip, paths, row.manga_title, row.chapter_title, pageCount);
+            const { mode, pageCount } = await this._downloadPages(row, pages, source, paths, writer, abortController.signal);
+            if (mode === 'cbz' && writer) {
+                await writer.finalize(row.manga_title, row.chapter_title, pageCount);
+                if (paths.existing && paths.existing !== paths.cbzFile && !/\.cbz$/i.test(paths.existing)) {
+                    await fs.promises.rm(paths.existing, { recursive: true, force: true }).catch(() => undefined);
+                }
             }
 
             this._update(row.id, { status: 'completed', progress: 100, path: mode === 'cbz' ? paths.cbzFile : paths.directory });
         } catch (error: unknown) {
+            await writer?.abort();
             // _checkCancel() aborts a job by throwing Error('cancelled');
             // matching by message (not instanceof) is the tested contract.
             const message = (error as { message?: unknown })?.message;
-            const cancelled = message === 'cancelled';
+            const cancelled = message === 'cancelled' || abortController.signal.aborted;
             this._update(row.id, {
                 status: cancelled ? 'cancelled' : 'failed',
-                progress: 100,
                 error: cancelled ? undefined : String(message || error)
             });
         } finally {
             // a cancel flag set just before an unrelated failure would
             // otherwise linger in the Map forever
             this.cancelFlags.delete(row.id);
+            this.jobAborts.delete(row.id);
             this._notifyFinished(row.id);
         }
     }
@@ -701,12 +746,14 @@ export class DownloadQueue {
         pages: string[],
         source: SourceAdapter,
         paths: ChapterPaths,
-        zip: JSZip | undefined
+        zip: StreamingCbzWriter | undefined,
+        signal: AbortSignal
     ): Promise<{ mode: 'cbz' | 'img'; pageCount: number }> {
         return downloadChapterPages(row, pages, source, paths, zip, {
             events: this.opts.events,
             gate: this.gate,
             checkCancel: jobId => this._checkCancel(jobId),
+            signal,
             waitWhilePaused: jobId => this._waitWhilePaused(jobId),
             update: (jobId, patch) => this._update(jobId, patch)
         });

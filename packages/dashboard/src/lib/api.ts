@@ -80,6 +80,40 @@ let bootstrapPromise: Promise<BootstrapDto | null> | null = null;
 const unauthorizedListeners = new Set<() => void>();
 const FALLBACK_BOOTSTRAP: BootstrapDto = { token: '', authEnabled: false };
 
+const SOURCES_CACHE_TTL_MS = 30_000;
+let sourcesCache: { data: SourceDto[]; expiresAt: number } | null = null;
+let sourcesPromise: Promise<SourceDto[]> | null = null;
+
+export function invalidateSourcesCache(): void {
+    sourcesCache = null;
+    sourcesPromise = null;
+}
+
+function getCachedSources(force = false): Promise<SourceDto[]> {
+    if (!force && sourcesCache && Date.now() < sourcesCache.expiresAt) {
+        return Promise.resolve(sourcesCache.data);
+    }
+    if (!force && sourcesPromise) {
+        return sourcesPromise;
+    }
+    const pending = request<SourceDto[]>('/api/sources')
+        .then(data => {
+            sourcesCache = { data, expiresAt: Date.now() + SOURCES_CACHE_TTL_MS };
+            if (sourcesPromise === pending) {
+                sourcesPromise = null;
+            }
+            return data;
+        })
+        .catch(error => {
+            if (sourcesPromise === pending) {
+                sourcesPromise = null;
+            }
+            throw error;
+        });
+    sourcesPromise = pending;
+    return pending;
+}
+
 export function onUnauthorized(listener: () => void): () => void {
     unauthorizedListeners.add(listener);
     return () => unauthorizedListeners.delete(listener);
@@ -92,18 +126,21 @@ export function getBootstrap(): Promise<BootstrapDto | null> {
     bootstrapPromise ??= fetch('/api/bootstrap')
         .then(async response => {
             if (response.status === 401) {
+                bootstrapCache = null;
                 return null;
             }
             if (!response.ok) {
+                bootstrapPromise = null;
                 return FALLBACK_BOOTSTRAP;
             }
             const data = (await response.json()) as BootstrapDto;
-            return { token: data.token ?? '', authEnabled: Boolean(data.authEnabled), user: data.user };
+            const resolved = { token: data.token ?? '', authEnabled: Boolean(data.authEnabled), user: data.user };
+            bootstrapCache = resolved;
+            return resolved;
         })
-        .catch(() => FALLBACK_BOOTSTRAP)
-        .then(data => {
-            bootstrapCache = data;
-            return data;
+        .catch(() => {
+            bootstrapPromise = null;
+            return FALLBACK_BOOTSTRAP;
         });
     return bootstrapPromise;
 }
@@ -174,8 +211,12 @@ export type SchedulePatch = Partial<Omit<ScheduleSettingsDto, 'notifications'>> 
 
 export const api = {
     // sources
-    sources: () => request<SourceDto[]>('/api/sources'),
-    hideBroken: () => request<{ hidden: number }>('/api/sources/hide-broken', { method: 'POST' }),
+    sources: (force = false) => getCachedSources(force),
+    hideBroken: () =>
+        request<{ hidden: number }>('/api/sources/hide-broken', { method: 'POST' }).then(result => {
+            invalidateSourcesCache();
+            return result;
+        }),
     checkSources: (sourceIds?: string[]) =>
         request<{ started: boolean; targets: number | 'all' }>('/api/sources/health/check', {
             method: 'POST',
@@ -187,13 +228,18 @@ export const api = {
         request<{ jobId: number; targets: number }>('/api/sources/search-all', { method: 'POST', body: JSON.stringify({ q: query }) }),
     globalSearch: (jobId: number, since = 0) => request<GlobalSearchStatusDto>(`/api/sources/search-all/${jobId}${since > 0 ? `?since=${since}` : ''}`),
     cancelGlobalSearch: (jobId: number) => request<{ cancelled: boolean }>(`/api/sources/search-all/${jobId}/cancel`, { method: 'POST' }),
-    chapters: (sourceId: string, mangaId: string, title: string) =>
-        request<ChapterDto[]>(`/api/sources/${encodeURIComponent(sourceId)}/chapters?${qs({ mangaId, title })}`),
+    chapters: (sourceId: string, mangaId: string, title: string, signal?: AbortSignal) =>
+        request<ChapterDto[]>(`/api/sources/${encodeURIComponent(sourceId)}/chapters?${qs({ mangaId, title })}`, { signal }),
     pages: (sourceId: string, mangaId: string, chapterId: string, mangaTitle: string, chapterTitle: string) =>
         request<{ pages: string[] }>(`/api/sources/${encodeURIComponent(sourceId)}/pages?${qs({ mangaId, chapterId, mangaTitle, chapterTitle })}`),
     sourcesUpdateStatus: () => request<SourcesUpdateStatus>('/api/sources/update'),
     updateSources: () =>
-        request<{ info: ConnectorsUpdateInfo; pack: SourcesPackInfo; changed: boolean; restart: boolean }>('/api/sources/update', { method: 'POST' }),
+        request<{ info: ConnectorsUpdateInfo; pack: SourcesPackInfo; changed: boolean; restart: boolean }>('/api/sources/update', { method: 'POST' }).then(
+            result => {
+                invalidateSourcesCache();
+                return result;
+            }
+        ),
 
     // library
     addToLibrary: (entry: {

@@ -37,8 +37,10 @@ const STALE_BACKOFF_MAX_MS = 45 * DAY_MS;
  *  counter). Successes deliberately do not: a failing batch interleaved
  *  with successes must still trip the failover. */
 export function recordDownloadFailure(ctx: StoreContext, entryId: number): number {
-    ctx.db.db.prepare('UPDATE library SET download_failures = download_failures + 1 WHERE id = ?').run(entryId);
-    return Number((ctx.q.get('SELECT download_failures AS n FROM library WHERE id = ?', entryId) as { n: number } | undefined)?.n ?? 0);
+    const row = ctx.db.prepare('UPDATE library SET download_failures = download_failures + 1 WHERE id = ? RETURNING download_failures AS n').get(entryId) as
+        | { n: number }
+        | undefined;
+    return Number(row?.n ?? 0);
 }
 
 export function resetDownloadFailures(ctx: StoreContext, entryId: number): void {
@@ -170,12 +172,17 @@ export function listStaleEntries(ctx: StoreContext, maxAgeDays: number): Array<{
  *  stalled series. Most-stale first. */
 export function listStalledCandidates(ctx: StoreContext): StalledCandidate[] {
     const now = new Date();
-    const rows = ctx.q.all<{ id: number; source_id: string; title: string; last_chapter_at: string }>(
-        `SELECT id, source_id, title, last_chapter_at FROM library
-         WHERE hidden = 0 AND paused = 0 AND check_failures = 0 AND last_chapter_at IS NOT NULL
-           AND migration_suggestion IS NULL
-           AND (staleness_next_probe_at IS NULL OR staleness_next_probe_at <= ?)
-         ORDER BY last_chapter_at ASC`,
+    const floorCutoff = new Date(now.getTime() - STALE_FLOOR_DAYS * DAY_MS).toISOString();
+    const rows = ctx.q.all<{ id: number; source_id: string; title: string; last_chapter_at: string; chapter_count: number }>(
+        `SELECT l.id, l.source_id, l.title, l.last_chapter_at,
+                (SELECT COUNT(*) FROM library_chapters c WHERE c.entry_id = l.id) AS chapter_count
+         FROM library l
+         WHERE l.hidden = 0 AND l.paused = 0 AND l.check_failures = 0 AND l.last_chapter_at IS NOT NULL
+           AND l.last_chapter_at <= ?
+           AND l.migration_suggestion IS NULL
+           AND (l.staleness_next_probe_at IS NULL OR l.staleness_next_probe_at <= ?)
+         ORDER BY l.last_chapter_at ASC`,
+        floorCutoff,
         now.toISOString()
     );
     const candidates: StalledCandidate[] = [];
@@ -183,8 +190,7 @@ export function listStalledCandidates(ctx: StoreContext): StalledCandidate[] {
         if (now.getTime() - Date.parse(row.last_chapter_at) < stalenessThresholdMs(ctx, row.id)) {
             continue;
         }
-        const count = ctx.q.get<{ n: number }>('SELECT COUNT(*) AS n FROM library_chapters WHERE entry_id = ?', row.id);
-        candidates.push({ id: row.id, sourceId: row.source_id, title: row.title, chapterCount: Number(count?.n ?? 0) });
+        candidates.push({ id: row.id, sourceId: row.source_id, title: row.title, chapterCount: Number(row.chapter_count ?? 0) });
     }
     return candidates;
 }
@@ -233,8 +239,9 @@ function stalenessThresholdMs(ctx: StoreContext, entryId: number): number {
 }
 
 export function recordCheckFailure(ctx: StoreContext, entryId: number): number {
-    ctx.db.db.prepare('UPDATE library SET check_failures = check_failures + 1 WHERE id = ?').run(entryId);
-    const row = ctx.q.get<{ n: number }>('SELECT check_failures AS n FROM library WHERE id = ?', entryId);
+    const row = ctx.db.prepare('UPDATE library SET check_failures = check_failures + 1 WHERE id = ? RETURNING check_failures AS n').get(entryId) as
+        | { n: number }
+        | undefined;
     return Number(row?.n || 0);
 }
 

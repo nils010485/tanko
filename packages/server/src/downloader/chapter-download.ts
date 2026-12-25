@@ -10,7 +10,7 @@ import path from 'node:path';
 import type { SourceAdapter } from '@tanko/core';
 import type JSZip from 'jszip';
 import type { EventBus } from '../ws.js';
-import { CBZ_MEMORY_GUARD_BYTES, spillArchiveToDirectory } from './archive.js';
+import { CBZ_MEMORY_GUARD_BYTES, StreamingCbzWriter, spillArchiveToDirectory } from './archive.js';
 import { fetchPageWithRetries, getPageListWithRetries, PAGE_LIST_REFRESHES } from './pages.js';
 import { type ChapterPaths, pageFileName } from './paths.js';
 import type { JobRow } from './queue.js';
@@ -26,29 +26,24 @@ export interface ChapterDownloadContext {
     gate: DomainGate;
     /** throws Error('cancelled') - the tested abort contract */
     checkCancel: (jobId: number) => void;
+    signal?: AbortSignal;
     waitWhilePaused: (jobId: number) => Promise<void>;
     update: (jobId: number, patch: Partial<Pick<JobRow, 'status' | 'progress' | 'pages_total' | 'pages_done' | 'error' | 'path'>>) => void;
 }
 
-/**
- * Download every page to the output folder (or in-memory zip), publishing progress.
- * Returns the mode actually used: a CBZ chapter whose pages outgrow the
- * memory guard is flushed to the img directory mid-flight and stays 'img'.
- * Pages served through signed URLs that expire mid-chapter are recovered
- * by refreshing the page list (fresh URLs) and retrying the same index.
- */
 export async function downloadChapterPages(
     row: JobRow,
     pages: string[],
     source: SourceAdapter,
     paths: ChapterPaths,
-    zip: JSZip | undefined,
+    zip: StreamingCbzWriter | JSZip | undefined,
     ctx: ChapterDownloadContext
 ): Promise<{ mode: 'cbz' | 'img'; pageCount: number }> {
     const leadingZeroes = String(pages.length).length;
     const startedAt = Date.now();
     let pausedMs = 0;
-    let archive = zip;
+    const streaming = zip instanceof StreamingCbzWriter ? zip : undefined;
+    let archive: JSZip | undefined = zip instanceof StreamingCbzWriter ? undefined : zip;
     let archiveBytes = 0;
     let refreshesLeft = PAGE_LIST_REFRESHES;
     for (let index = 0; index < pages.length; index++) {
@@ -63,8 +58,11 @@ export async function downloadChapterPages(
 
         let page: { mime: string; data: Uint8Array };
         try {
-            page = await fetchPageWithRetries(pages[index], source, ctx.gate);
+            page = await fetchPageWithRetries(pages[index], source, ctx.gate, ctx.signal);
         } catch (error) {
+            if ((error as Error)?.message === 'cancelled' || ctx.signal?.aborted) {
+                throw new Error('cancelled');
+            }
             // Signed image URLs (connector:// payloads carrying ?acc=…&expires=…)
             // go stale while the chapter downloads: the CDN then answers with a
             // tiny HTML error page that retrying the same URL can never fix.
@@ -89,21 +87,25 @@ export async function downloadChapterPages(
                 ctx.update(row.id, { pages_total: fresh.length });
             }
             pages = fresh;
-            page = await fetchPageWithRetries(pages[index], source, ctx.gate);
+            page = await fetchPageWithRetries(pages[index], source, ctx.gate, ctx.signal);
         }
         const { mime, data } = page;
         const fileName = pageFileName(index + 1, mime, leadingZeroes);
-        if (archive) {
-            archiveBytes += data.length;
-            if (archiveBytes > CBZ_MEMORY_GUARD_BYTES) {
-                await spillArchiveToDirectory(ctx.events, archive, paths, row.id);
-                archive = undefined;
-            }
-        }
-        if (archive) {
-            archive.file(fileName, Buffer.from(data));
+        if (streaming) {
+            await streaming.appendFile(fileName, data);
         } else {
-            await fs.promises.writeFile(path.join(paths.directory, fileName), Buffer.from(data));
+            if (archive) {
+                archiveBytes += data.length;
+                if (archiveBytes > CBZ_MEMORY_GUARD_BYTES) {
+                    await spillArchiveToDirectory(ctx.events, archive, paths, row.id);
+                    archive = undefined;
+                }
+            }
+            if (archive) {
+                archive.file(fileName, data);
+            } else {
+                await fs.promises.writeFile(path.join(paths.directory, fileName), data);
+            }
         }
 
         ctx.update(row.id, {
@@ -111,5 +113,5 @@ export async function downloadChapterPages(
             progress: Math.round(((index + 1) / pages.length) * 100)
         });
     }
-    return { mode: archive ? 'cbz' : 'img', pageCount: pages.length };
+    return { mode: streaming || archive ? 'cbz' : 'img', pageCount: pages.length };
 }

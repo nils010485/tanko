@@ -9,8 +9,12 @@ import { healthDot } from './SourcePicker.js';
 
 type SourceStats = { count: number; langs: string[] } | { error: string };
 
-function countOf(stats: Map<string, SourceStats>, sourceId: string): number {
-    const stat = stats.get(sourceId);
+function instanceKey(manga: MangaDto): string {
+    return `${manga.sourceId}:${manga.id}`;
+}
+
+function countOf(stats: Map<string, SourceStats>, key: string): number {
+    const stat = stats.get(key);
     return stat && 'count' in stat ? stat.count : -1;
 }
 
@@ -33,30 +37,34 @@ export function CompareDialog({
 }) {
     const { t } = useI18n();
     const [stats, setStats] = useState<Map<string, SourceStats>>(new Map());
+    const sourcesById = useMemo(() => new Map(sources.map(source => [source.id, source])), [sources]);
+
     useEffect(() => {
-        let alive = true;
+        const controller = new AbortController();
+        setStats(new Map());
         for (const manga of instances) {
-            api.chapters(manga.sourceId, manga.id, manga.title)
+            const key = instanceKey(manga);
+            api.chapters(manga.sourceId, manga.id, manga.title, controller.signal)
                 .then(list => {
-                    if (!alive) return;
+                    if (controller.signal.aborted) return;
                     const langs = [...new Set(list.map(chapter => chapter.language).filter((lang): lang is string => Boolean(lang)))];
-                    setStats(current => new Map(current).set(manga.sourceId, { count: list.length, langs }));
+                    setStats(current => new Map(current).set(key, { count: list.length, langs }));
                 })
                 .catch((error: unknown) => {
-                    if (!alive) return;
-                    setStats(current => new Map(current).set(manga.sourceId, { error: String((error as Error)?.message || error) }));
+                    if (controller.signal.aborted) return;
+                    setStats(current => new Map(current).set(key, { error: String((error as Error)?.message || error) }));
                 });
         }
         return () => {
-            alive = false;
+            controller.abort();
         };
     }, [instances]);
 
     const rows = useMemo(() => {
-        if (!instances.every(manga => stats.has(manga.sourceId))) return instances;
-        return [...instances].sort((a, b) => countOf(stats, b.sourceId) - countOf(stats, a.sourceId) || a.sourceId.localeCompare(b.sourceId));
+        if (!instances.every(manga => stats.has(instanceKey(manga)))) return instances;
+        return [...instances].sort((a, b) => countOf(stats, instanceKey(b)) - countOf(stats, instanceKey(a)) || instanceKey(a).localeCompare(instanceKey(b)));
     }, [instances, stats]);
-    const maxCount = Math.max(...rows.map(row => countOf(stats, row.sourceId)));
+    const maxCount = rows.length > 0 ? Math.max(...rows.map(row => countOf(stats, instanceKey(row)))) : 0;
     const head = instances[0];
 
     return (
@@ -87,9 +95,9 @@ export function CompareDialog({
             <div className="flex-1 space-y-2 overflow-y-auto p-3">
                 <p className="px-1 text-xs text-muted">{t('discover.compareLead')}</p>
                 {rows.map(manga => {
-                    const source = sources.find(item => item.id === manga.sourceId);
-                    const stat = stats.get(manga.sourceId);
-                    const key = `${manga.sourceId}:${manga.id}`;
+                    const source = sourcesById.get(manga.sourceId);
+                    const key = instanceKey(manga);
+                    const stat = stats.get(key);
                     const isAdded = added.has(key);
                     const isBest = stat && 'count' in stat && stat.count === maxCount && maxCount > 0;
 
@@ -116,10 +124,7 @@ export function CompareDialog({
                     }
 
                     return (
-                        <div
-                            key={manga.sourceId}
-                            className={`rounded-lg border p-3 ${isBest ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-line bg-surface'}`}
-                        >
+                        <div key={key} className={`rounded-lg border p-3 ${isBest ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-line bg-surface'}`}>
                             <div className="flex flex-wrap items-center gap-2">
                                 {healthDot(source?.health, t)}
                                 <span className="text-sm font-medium">{source?.label ?? manga.sourceId}</span>

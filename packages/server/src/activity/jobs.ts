@@ -73,6 +73,17 @@ export class JobRunner {
         return true;
     }
 
+    cancelAll(): void {
+        for (const [id, reg] of this.running) {
+            this.cancelRequested.add(id);
+            try {
+                reg.onCancel?.();
+            } catch {
+                /* ignore */
+            }
+        }
+    }
+
     /** True while a crawl job (bulk tool, import) holds the single crawl slot. */
     crawlBusy(): boolean {
         for (const reg of this.running.values()) {

@@ -7,7 +7,7 @@
  * selection / filter / display state and composes everything.
  */
 import type { LibraryEntryDto } from '@tanko/shared';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '../components/confirm.js';
 import { IconArrowLeftRight, IconCheck, IconDownload, IconEyeOff, IconImport, IconLibrary, IconRefresh, IconSearch } from '../components/icons.js';
 import { BulkActionBar } from '../components/library/BulkActionBar.js';
@@ -58,6 +58,7 @@ export default function Library({
     onNavigateTab?: (tab: 'discover' | 'import') => void;
 }) {
     const [filter, setFilter] = useState('');
+    const deferredFilter = useDeferredValue(filter);
     const [showHidden, setShowHidden] = useState(false);
     const [migrationOpen, setMigrationOpen] = useState(false);
     const [migrationBannerHidden, setMigrationBannerHidden] = useState(false);
@@ -98,7 +99,7 @@ export default function Library({
         pendingRemove,
         setPendingRemove,
         pendingDisk,
-        setPendingDisk,
+        cancelPendingDisk,
         diskPath,
         pendingBulkRemove,
         setPendingBulkRemove,
@@ -163,18 +164,40 @@ export default function Library({
 
     const filtered = useMemo(() => {
         const active = FILTER_IDS.filter(id => activeFilters.has(id));
-        const needle = filter.toLowerCase();
+        const needle = deferredFilter.toLowerCase();
         return source
-            .filter(entry => entry.title.toLowerCase().includes(needle) || (entry.aliases ?? []).some(alias => alias.toLowerCase().includes(needle)))
+            .filter(entry => !needle || entry.title.toLowerCase().includes(needle) || (entry.aliases ?? []).some(alias => alias.toLowerCase().includes(needle)))
             .filter(entry => active.length === 0 || active.some(id => FILTER_PREDS[id](entry)))
             .sort(SORTERS[sort]);
-    }, [source, filter, activeFilters, sort]);
-    const failingCount = source.filter(entry => (entry.checkFailures ?? 0) > 0).length;
-    const pendingMigrations = library.filter(entry => entry.migrationSuggestion);
-    const totalNew = library.reduce((sum, entry) => sum + entry.newCount, 0);
+    }, [source, deferredFilter, activeFilters, sort]);
+
+    const failingCount = useMemo(() => {
+        let count = 0;
+        for (const entry of source) {
+            if ((entry.checkFailures ?? 0) > 0) count++;
+        }
+        return count;
+    }, [source]);
+
+    const { pendingMigrations, totalNew } = useMemo(() => {
+        const migrations: LibraryEntryDto[] = [];
+        let fresh = 0;
+        for (const entry of library) {
+            if (entry.migrationSuggestion) migrations.push(entry);
+            fresh += entry.newCount;
+        }
+        return { pendingMigrations: migrations, totalNew: fresh };
+    }, [library]);
+
     // bulk actions only process the selection that is visible in the current list (visible vs hidden)
-    const selectedInView = selecting ? source.filter(entry => selectedIds.has(entry.id)).length : 0;
-    const allInViewSelected = selecting && filtered.length > 0 && filtered.every(entry => selectedIds.has(entry.id));
+    const selectedInView = useMemo(
+        () => (selecting ? source.reduce((count, entry) => count + (selectedIds.has(entry.id) ? 1 : 0), 0) : 0),
+        [selecting, source, selectedIds]
+    );
+    const allInViewSelected = useMemo(
+        () => selecting && filtered.length > 0 && filtered.every(entry => selectedIds.has(entry.id)),
+        [selecting, filtered, selectedIds]
+    );
     const toggleSelectAll = () =>
         setSelectedIds(current => {
             const next = new Set(current);
@@ -389,7 +412,7 @@ export default function Library({
                 }
                 confirmLabel={t('library.deleteEverything')}
                 onConfirm={confirmRemoveFromDisk}
-                onCancel={() => setPendingDisk(null)}
+                onCancel={cancelPendingDisk}
             />
             <ConfirmDialog
                 open={pendingRescan !== null}

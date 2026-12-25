@@ -40,19 +40,45 @@ export function useLibraryActions({
     const [hiddenList, setHiddenList] = useState<LibraryEntryDto[]>([]);
     const toast = useToast();
     const { t } = useI18n();
+    const aliveRef = useRef(true);
+    const diskPathSeq = useRef(0);
+    const chaptersSeq = useRef(0);
+    const rematchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const source = showHidden ? hiddenList : library;
 
     const refreshHidden = useCallback(async () => {
         try {
-            setHiddenList(await api.library(true));
+            const list = await api.library(true);
+            if (aliveRef.current) {
+                setHiddenList(list);
+            }
         } catch (error) {
-            toast.error((error as Error).message);
+            if (aliveRef.current) {
+                toast.error((error as Error).message);
+            }
         }
     }, [toast]);
     useEffect(() => {
+        aliveRef.current = true;
         void refreshHidden();
+        return () => {
+            aliveRef.current = false;
+            diskPathSeq.current++;
+            chaptersSeq.current++;
+            if (rematchTimerRef.current !== null) {
+                clearTimeout(rematchTimerRef.current);
+                rematchTimerRef.current = null;
+            }
+        };
     }, [refreshHidden]);
+
+    const refreshCurrent = useCallback(async () => {
+        await refreshLibrary();
+        if (showHidden) {
+            await refreshHidden();
+        }
+    }, [refreshLibrary, refreshHidden, showHidden]);
 
     // close the remove dialogs with Escape
     useEffect(() => {
@@ -72,16 +98,16 @@ export function useLibraryActions({
     const actions = createEntryActions({
         t,
         toast,
-        refreshLibrary,
+        refreshLibrary: refreshCurrent,
         setBusy: setBusyFlag,
         // keep an open chapters panel in step with the new statuses
         reloadChapters: async entryId => {
             if (expandedRef.current !== entryId) {
                 return;
             }
+            const seq = chaptersSeq.current;
             const list = await api.entryChapters(entryId);
-            // re-check after the await: the user may have expanded another series
-            if (expandedRef.current === entryId) {
+            if (aliveRef.current && expandedRef.current === entryId && chaptersSeq.current === seq) {
                 setChapters(list);
             }
         }
@@ -150,15 +176,24 @@ export function useLibraryActions({
         }
     };
 
+    const cancelPendingDisk = useCallback(() => {
+        diskPathSeq.current++;
+        setPendingDisk(null);
+        setDiskPath(null);
+    }, []);
+
     const askRemoveFromDisk = async () => {
         const entry = pendingRemove;
         if (!entry) return;
+        const seq = ++diskPathSeq.current;
         setPendingRemove(null);
         setDiskPath(null);
         setPendingDisk(entry);
         try {
             const result = await api.entryDiskPath(entry.id);
-            setDiskPath(result.path);
+            if (diskPathSeq.current === seq && aliveRef.current) {
+                setDiskPath(result.path);
+            }
         } catch {
             /* the confirm dialog falls back to a generic message */
         }
@@ -167,7 +202,9 @@ export function useLibraryActions({
     const confirmRemoveFromDisk = async () => {
         const entry = pendingDisk;
         if (!entry) return;
+        diskPathSeq.current++;
         setPendingDisk(null);
+        setDiskPath(null);
         try {
             const result = await api.removeFromLibrary(entry.id, true);
             toast.success(
@@ -188,8 +225,14 @@ export function useLibraryActions({
             const result = await api.rematchFailed();
             toast.info(result.started ? t('library.rematchStarted', { n: result.count }) : t('library.noFailedToRematch'));
             if (result.started) {
-                setTimeout(() => {
-                    void refreshLibrary();
+                if (rematchTimerRef.current !== null) {
+                    clearTimeout(rematchTimerRef.current);
+                }
+                rematchTimerRef.current = setTimeout(() => {
+                    rematchTimerRef.current = null;
+                    if (aliveRef.current) {
+                        void refreshCurrent();
+                    }
                 }, 5000);
             }
         } catch (error) {
@@ -261,10 +304,9 @@ export function useLibraryActions({
      *  resolves the entry so the chapter status follows the job. */
     const downloadChapter = (entry: LibraryEntryDto, chapter: LibraryChapterDto) => actions.downloadChapter(entry, chapter);
 
-    /** Ignore responses that resolve after the user switched entries. */
-    const chaptersSeq = useRef(0);
     const openChapters = async (entry: LibraryEntryDto) => {
         if (expanded === entry.id) {
+            chaptersSeq.current++;
             setExpanded(null);
             setChapters(null);
             return;
@@ -274,11 +316,11 @@ export function useLibraryActions({
         setChapters(null);
         try {
             const list = await api.entryChapters(entry.id);
-            if (chaptersSeq.current === seq) {
+            if (chaptersSeq.current === seq && aliveRef.current) {
                 setChapters(list);
             }
         } catch (error) {
-            if (chaptersSeq.current === seq) {
+            if (chaptersSeq.current === seq && aliveRef.current) {
                 setChapters([]);
                 toast.error((error as Error).message);
             }
@@ -294,7 +336,7 @@ export function useLibraryActions({
         pendingRemove,
         setPendingRemove,
         pendingDisk,
-        setPendingDisk,
+        cancelPendingDisk,
         diskPath,
         pendingBulkRemove,
         setPendingBulkRemove,

@@ -41,7 +41,8 @@ export function ChaptersModal({
 }) {
     const { t } = useI18n();
     const selectedKey = `${selected.sourceId}:${selected.id}`;
-    const labelOf = (sourceId: string) => sources.find(source => source.id === sourceId)?.label ?? sourceId;
+    const sourceLabels = useMemo(() => new Map(sources.map(source => [source.id, source.label])), [sources]);
+    const labelOf = (sourceId: string) => sourceLabels.get(sourceId) ?? sourceId;
     const sourceLabel = labelOf(selected.sourceId);
     /** Distinct languages among the listed chapters (drives the per-chapter language badge). */
     const chapterLanguages = useMemo(() => new Set((chapters ?? []).map(chapter => chapter.language).filter(Boolean)), [chapters]);
@@ -68,12 +69,15 @@ export function ChaptersModal({
                         {instances.length > 1 ? (
                             <Select
                                 className="w-auto py-1 text-xs"
-                                value={selected.sourceId}
-                                onChange={sourceId => {
-                                    const next = instances.find(instance => instance.sourceId === sourceId);
+                                value={selectedKey}
+                                onChange={instanceKey => {
+                                    const next = instances.find(instance => `${instance.sourceId}:${instance.id}` === instanceKey);
                                     if (next) onChaptersOf(next);
                                 }}
-                                options={instances.map(instance => ({ value: instance.sourceId, label: labelOf(instance.sourceId) }))}
+                                options={instances.map(instance => ({
+                                    value: `${instance.sourceId}:${instance.id}`,
+                                    label: labelOf(instance.sourceId)
+                                }))}
                             />
                         ) : (
                             <span className="truncate">{sourceLabel}</span>
@@ -104,7 +108,7 @@ export function ChaptersModal({
                             key: chapter.id,
                             title: chapter.title,
                             badge: chapterLanguages.size > 1 && chapter.language ? <Badge>{chapter.language}</Badge> : undefined,
-                            node: (
+                            renderNode: () => (
                                 <div className="flex flex-none items-center gap-1">
                                     <Button small variant="ghost" title={t('discover.previewHint')} onClick={() => onPreview(chapter)}>
                                         <IconEye size={14} />

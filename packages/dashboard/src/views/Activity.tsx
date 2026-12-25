@@ -4,7 +4,7 @@
  * the running background jobs.
  */
 import type { ActivityJobsDto, ActivityStatsDto, JobStatusDto, LibraryEntryDto, LogCategory } from '@tanko/shared';
-import { type ComponentType, useMemo, useRef, useState } from 'react';
+import { type ComponentType, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { IconActivity, IconArrowLeftRight, IconCheck, IconGlobe, type IconProps, IconRefresh, IconSettings } from '../components/icons.js';
 import { useToast } from '../components/toast.js';
 import { Badge, Button, Card, EmptyState, Input, ProgressBar, SectionTitle } from '../components/ui.js';
@@ -85,10 +85,20 @@ export default function Activity({
     const [level, setLevel] = useState<(typeof LEVELS)[number]>('all');
     const [categories, setCategories] = useState<Set<LogCategory>>(new Set());
     const [query, setQuery] = useState('');
+    const deferredQuery = useDeferredValue(query);
     const [older, setOlder] = useState<LogLine[]>([]);
+    const [hasMore, setHasMore] = useState(true);
     const [busy, setBusy] = useState<number | null>(null);
     const [loadingMore, setLoadingMore] = useState(false);
     const nextOffset = useRef<number | null>(null);
+    const lastPollKey = useRef('');
+
+    const libraryById = useMemo(() => new Map(library.map(entry => [entry.id, entry])), [library]);
+    const timeFormatter = useMemo(() => new Intl.DateTimeFormat(language === 'fr' ? 'fr-FR' : 'en-GB', { hour: '2-digit', minute: '2-digit' }), [language]);
+    const dayFormatter = useMemo(
+        () => new Intl.DateTimeFormat(language === 'fr' ? 'fr-FR' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long' }),
+        [language]
+    );
 
     /** t() with a dynamic key (event codes) - unknown keys render as-is. */
     const tt = (key: string, params?: Record<string, string | number>) => t(key as Parameters<typeof t>[0], params);
@@ -104,6 +114,11 @@ export default function Activity({
     usePoll(
         async () => {
             const [statsResult, jobsResult] = await Promise.all([api.activityStats(), api.activityJobs()]);
+            const pollKey = JSON.stringify([statsResult, jobsResult]);
+            if (pollKey === lastPollKey.current) {
+                return;
+            }
+            lastPollKey.current = pollKey;
             setStats(statsResult);
             setJobs(jobsResult);
         },
@@ -112,15 +127,29 @@ export default function Activity({
     );
 
     const visible = useMemo(() => {
-        const needle = query.trim().toLowerCase();
+        const needle = deferredQuery.trim().toLowerCase();
+        const seen = new Set<number>();
+        const combined: LogLine[] = [];
+        for (const log of logs) {
+            if (!seen.has(log.id)) {
+                seen.add(log.id);
+                combined.push(log);
+            }
+        }
+        for (const log of older) {
+            if (!seen.has(log.id)) {
+                seen.add(log.id);
+                combined.push(log);
+            }
+        }
         // match the displayed (translated) text and the raw fallback message alike
-        return [...logs, ...older].filter(
+        return combined.filter(
             log =>
                 (level === 'all' || log.level === level) &&
                 (categories.size === 0 || categories.has(log.category ?? 'system')) &&
                 (!needle || logText(log, t).toLowerCase().includes(needle) || log.message.toLowerCase().includes(needle))
         );
-    }, [logs, older, level, categories, query, t]);
+    }, [logs, older, level, categories, deferredQuery, t]);
 
     // group by calendar day, preserving the newest-first order
     const groups = useMemo(() => {
@@ -145,7 +174,7 @@ export default function Activity({
         if (day === iso(-1)) {
             return t('activity.yesterday');
         }
-        return new Date(`${day}T12:00:00`).toLocaleDateString(language === 'fr' ? 'fr-FR' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+        return dayFormatter.format(new Date(`${day}T12:00:00`));
     };
 
     const cancelJob = async (jobId: number) => {
@@ -161,12 +190,9 @@ export default function Activity({
     const answerSuggestion = async (entryId: number, apply: boolean) => {
         setBusy(entryId);
         try {
-            await confirmMigrationSuggestion(
-                { t, toast, refreshLibrary },
-                { id: entryId, title: library.find(entry => entry.id === entryId)?.title ?? '' },
-                apply,
-                { dismissKey: 'activity.suggestionDismissed' }
-            );
+            await confirmMigrationSuggestion({ t, toast, refreshLibrary }, { id: entryId, title: libraryById.get(entryId)?.title ?? '' }, apply, {
+                dismissKey: 'activity.suggestionDismissed'
+            });
         } finally {
             setBusy(null);
         }
@@ -174,7 +200,7 @@ export default function Activity({
 
     /** Append the next (older) page - the WS stream keeps feeding the top. */
     const loadMore = async () => {
-        if (loadingMore) {
+        if (loadingMore || !hasMore) {
             return; // double click: one request at a time, the offset only advances once
         }
         setLoadingMore(true);
@@ -185,6 +211,9 @@ export default function Activity({
         }
         try {
             const result = await api.activity({ limit: 50, offset: nextOffset.current });
+            if (result.logs.length < 50) {
+                setHasMore(false);
+            }
             setOlder(current => {
                 const known = new Set([...logs, ...current].map(log => log.id));
                 return [...current, ...result.logs.filter(log => !known.has(log.id))];
@@ -197,7 +226,7 @@ export default function Activity({
         }
     };
 
-    const timeOf = (iso: string) => new Date(iso).toLocaleTimeString(language === 'fr' ? 'fr-FR' : 'en-GB', { hour: '2-digit', minute: '2-digit' });
+    const timeOf = (iso: string) => timeFormatter.format(new Date(iso));
 
     return (
         <div className="space-y-6">
@@ -301,7 +330,7 @@ export default function Activity({
                             </div>
                             {dayLogs.map(log => {
                                 const Icon = CATEGORY_ICONS[log.category ?? 'system'] ?? IconSettings;
-                                const entry = log.entryId !== undefined ? library.find(candidate => candidate.id === log.entryId) : undefined;
+                                const entry = log.entryId !== undefined ? libraryById.get(log.entryId) : undefined;
                                 const suggestion = log.code !== undefined && SUGGESTION_CODES.has(log.code) && entry?.migrationSuggestion ? entry : undefined;
                                 return (
                                     <div
@@ -357,11 +386,13 @@ export default function Activity({
                 </div>
             )}
 
-            <div className="flex justify-center">
-                <Button variant="ghost" onClick={loadMore} disabled={loadingMore}>
-                    {t('activity.loadMore')}
-                </Button>
-            </div>
+            {hasMore && (
+                <div className="flex justify-center">
+                    <Button variant="ghost" onClick={loadMore} disabled={loadingMore}>
+                        {t('activity.loadMore')}
+                    </Button>
+                </div>
+            )}
         </div>
     );
 }

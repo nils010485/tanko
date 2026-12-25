@@ -72,7 +72,7 @@ export class FoolSlideConnector implements SourceAdapter {
             }
             const next = absoluteUrl(document.querySelector('div.prevnext div.next a')?.getAttribute('href'), this.base);
             if (next && !visited.has(next)) {
-                queue.push(next);
+                queue.push(pinToOrigin(next, this.base, { id: this.id }));
             }
         }
         return [...results.values()];

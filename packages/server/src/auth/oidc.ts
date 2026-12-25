@@ -194,13 +194,16 @@ function sameIssuer(a: string | undefined, b: string): boolean {
     return typeof a === 'string' && a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
 }
 
+const DISCOVERY_TTL_MS = 24 * 60 * 60 * 1000;
+
 export class OidcAuthService {
     private readonly secret: string;
     private readonly fetchImpl: typeof fetch;
     private readonly pending = new Map<string, PendingTx>();
     private readonly revoked = new Map<string, number>();
-    private discovery?: Promise<DiscoveryDoc>;
+    private discovery?: { promise: Promise<DiscoveryDoc>; fetchedAt: number };
     private jwks?: { keys: JwkKey[]; fetchedAt: number };
+    private jwksInflight?: Promise<JwkKey[]>;
 
     constructor(
         private readonly opts: {
@@ -211,6 +214,22 @@ export class OidcAuthService {
     ) {
         this.secret = resolveSessionSecret(opts.db, opts.config.sessionSecret);
         this.fetchImpl = opts.fetchImpl ?? directFetch;
+        this.initRevokedTable();
+    }
+
+    private initRevokedTable(): void {
+        this.opts.db.db.exec(`
+            CREATE TABLE IF NOT EXISTS oidc_revoked_tokens (
+                hash TEXT PRIMARY KEY,
+                exp  INTEGER NOT NULL
+            );
+        `);
+        const now = Math.floor(Date.now() / 1000);
+        this.opts.db.prepare('DELETE FROM oidc_revoked_tokens WHERE exp <= ?').run(now);
+        const rows = this.opts.db.prepare('SELECT hash, exp FROM oidc_revoked_tokens WHERE exp > ?').all(now) as Array<{ hash: string; exp: number }>;
+        for (const row of rows) {
+            this.revoked.set(row.hash, row.exp);
+        }
     }
 
     private revokeToken(token: string, exp: number): void {
@@ -220,7 +239,10 @@ export class OidcAuthService {
                 this.revoked.delete(hash);
             }
         }
-        this.revoked.set(crypto.createHash('sha256').update(token).digest('hex'), exp);
+        const hash = crypto.createHash('sha256').update(token).digest('hex');
+        this.revoked.set(hash, exp);
+        this.opts.db.prepare('DELETE FROM oidc_revoked_tokens WHERE exp <= ?').run(now);
+        this.opts.db.prepare('INSERT INTO oidc_revoked_tokens (hash, exp) VALUES (?, ?) ON CONFLICT(hash) DO UPDATE SET exp = excluded.exp').run(hash, exp);
     }
 
     sessionFromHeaders(cookieHeader: string | undefined): OidcSession | null {
@@ -228,14 +250,16 @@ export class OidcAuthService {
         if (!token) {
             return null;
         }
-        const hash = crypto.createHash('sha256').update(token).digest('hex');
-        const now = Math.floor(Date.now() / 1000);
-        const until = this.revoked.get(hash);
-        if (until !== undefined) {
-            if (until > now) {
-                return null;
+        if (this.revoked.size > 0) {
+            const hash = crypto.createHash('sha256').update(token).digest('hex');
+            const now = Math.floor(Date.now() / 1000);
+            const until = this.revoked.get(hash);
+            if (until !== undefined) {
+                if (until > now) {
+                    return null;
+                }
+                this.revoked.delete(hash);
             }
-            this.revoked.delete(hash);
         }
         const session = verifySignedPayload<OidcSession>(token, this.secret);
         if (!session || typeof session.sub !== 'string' || typeof session.name !== 'string') {
@@ -293,15 +317,18 @@ export class OidcAuthService {
             const secure = isSecureRequest(request, this.opts.config.publicUrl);
             appendSetCookie(reply, formatCookie(TX_COOKIE, '', 0, secure));
 
+            const txToken = parseCookies(request.headers.cookie)[TX_COOKIE];
+            const txCookie = txToken ? verifySignedPayload<{ state?: string; exp?: number }>(txToken, this.secret) : null;
             if (request.query.error) {
+                if (request.query.state && txCookie?.state && safeEqualText(txCookie.state, request.query.state)) {
+                    this.pending.delete(request.query.state);
+                }
                 return reply.redirect('/?auth_error=provider');
             }
             const { code, state } = request.query;
             if (!code || !state) {
                 return reply.redirect('/?auth_error=invalid_callback');
             }
-            const txToken = parseCookies(request.headers.cookie)[TX_COOKIE];
-            const txCookie = txToken ? verifySignedPayload<{ state?: string; exp?: number }>(txToken, this.secret) : null;
             const tx = this.pending.get(state);
             this.pending.delete(state);
 
@@ -377,19 +404,24 @@ export class OidcAuthService {
     }
 
     private async getDiscovery(): Promise<DiscoveryDoc> {
-        if (!this.discovery) {
+        const now = Date.now();
+        if (!this.discovery || now - this.discovery.fetchedAt >= DISCOVERY_TTL_MS) {
             const url = `${this.opts.config.issuer}/.well-known/openid-configuration`;
-            this.discovery = this.fetchJson<DiscoveryDoc>(url).then(doc => {
+            const promise = this.fetchJson<DiscoveryDoc>(url).then(doc => {
                 if (!doc.authorization_endpoint || !doc.token_endpoint || !doc.jwks_uri || !doc.issuer) {
                     throw new Error('incomplete OIDC discovery document');
                 }
                 return doc;
             });
-            this.discovery.catch(() => {
-                this.discovery = undefined;
+            const entry = { promise, fetchedAt: now };
+            this.discovery = entry;
+            promise.catch(() => {
+                if (this.discovery === entry) {
+                    this.discovery = undefined;
+                }
             });
         }
-        return this.discovery;
+        return this.discovery.promise;
     }
 
     private async fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -398,6 +430,7 @@ export class OidcAuthService {
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
         });
         if (!response.ok) {
+            await response.body?.cancel().catch(() => undefined);
             throw new Error(`HTTP ${response.status} from ${url}`);
         }
         return (await response.json()) as T;
@@ -434,10 +467,22 @@ export class OidcAuthService {
         if (!forceRefresh && this.jwks && Date.now() - this.jwks.fetchedAt < JWKS_TTL_MS) {
             return this.jwks.keys;
         }
-        const data = await this.fetchJson<{ keys?: JwkKey[] }>(jwksUri);
-        const keys = Array.isArray(data.keys) ? data.keys : [];
-        this.jwks = { keys, fetchedAt: Date.now() };
-        return keys;
+        if (this.jwksInflight && !forceRefresh) {
+            return this.jwksInflight;
+        }
+        const pending = this.fetchJson<{ keys?: JwkKey[] }>(jwksUri)
+            .then(data => {
+                const keys = Array.isArray(data.keys) ? data.keys : [];
+                this.jwks = { keys, fetchedAt: Date.now() };
+                return keys;
+            })
+            .finally(() => {
+                if (this.jwksInflight === pending) {
+                    this.jwksInflight = undefined;
+                }
+            });
+        this.jwksInflight = pending;
+        return pending;
     }
 
     private async verifyIdToken(discovery: DiscoveryDoc, idToken: string, expectedNonce: string): Promise<IdTokenClaims> {
@@ -448,24 +493,44 @@ export class OidcAuthService {
         const [rawHeader, rawPayload, rawSig] = parts;
         const header = JSON.parse(b64urlDecode(rawHeader).toString('utf8')) as { alg?: string; kid?: string };
         const algSpec = header.alg ? SUPPORTED_ALGS.get(header.alg) : undefined;
-        if (!algSpec) {
+        if (!algSpec || !header.alg) {
             throw new Error(`unsupported id_token alg "${String(header.alg)}"`);
         }
+        const expectedKty = header.alg.startsWith('ES') ? 'EC' : 'RSA';
+        const filterCandidates = (keys: JwkKey[]): JwkKey[] =>
+            keys.filter(
+                key =>
+                    (!header.kid || key.kid === header.kid) &&
+                    (!key.use || key.use === 'sig') &&
+                    (!key.alg || key.alg === header.alg) &&
+                    (!key.kty || key.kty === expectedKty)
+            );
 
-        let keys = await this.getJwks(discovery.jwks_uri);
-        let jwk = keys.find(key => (!header.kid || key.kid === header.kid) && (!key.use || key.use === 'sig'));
-        if (!jwk && header.kid) {
-            keys = await this.getJwks(discovery.jwks_uri, true);
-            jwk = keys.find(key => key.kid === header.kid && (!key.use || key.use === 'sig'));
-        }
-        if (!jwk) {
-            throw new Error('matching JWK not found');
-        }
-
-        const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
         const signingInput = Buffer.from(`${rawHeader}.${rawPayload}`, 'utf8');
         const signature = b64urlDecode(rawSig);
-        const verified = crypto.verify(algSpec.hash, signingInput, { key: publicKey, padding: algSpec.padding, dsaEncoding: algSpec.dsaEncoding }, signature);
+        const tryVerify = (candidates: JwkKey[]): boolean => {
+            for (const jwk of candidates) {
+                try {
+                    const publicKey = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+                    if (crypto.verify(algSpec.hash, signingInput, { key: publicKey, padding: algSpec.padding, dsaEncoding: algSpec.dsaEncoding }, signature)) {
+                        return true;
+                    }
+                } catch {
+                    /* ignore */
+                }
+            }
+            return false;
+        };
+
+        let candidates = filterCandidates(await this.getJwks(discovery.jwks_uri));
+        let verified = tryVerify(candidates);
+        if (!verified) {
+            candidates = filterCandidates(await this.getJwks(discovery.jwks_uri, true));
+            if (candidates.length === 0) {
+                throw new Error('matching JWK not found');
+            }
+            verified = tryVerify(candidates);
+        }
         if (!verified) {
             throw new Error('invalid id_token signature');
         }

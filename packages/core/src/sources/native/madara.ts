@@ -325,9 +325,8 @@ export class MadaraConnector implements SourceAdapter {
             const images = [...document.querySelectorAll(selector)]
                 .map(img => img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('src'))
                 .filter((src): src is string => !!src && !src.startsWith('data:'))
-                .map(src => new URL(src.trim(), baseUrl).href)
-                // drop site-injected ads/banners (e.g. Toonily discord assets)
-                .filter((src: string) => !/\/wp-content\/assets\//i.test(src));
+                .map(src => absoluteUrl(src.trim(), baseUrl))
+                .filter((src): src is string => !!src && !/\/wp-content\/assets\//i.test(src));
             if (images.length > 0) {
                 return images;
             }
@@ -426,7 +425,7 @@ export class MadaraConnector implements SourceAdapter {
         const origin = new URL(url).origin;
         // only the site's own host shares the solved session: a foreign image
         // CDN would trigger a pointless 30s solve of a challenge it hasn't got
-        if (!this._transport.browserMode || origin !== this.base) {
+        if (!this._transport.browserMode || origin !== new URL(this.base).origin) {
             throw new Error(NOT_IN_BROWSER_MODE); // caller falls back to raw fetch
         }
         const response = await browserFetchBinary(origin, url);

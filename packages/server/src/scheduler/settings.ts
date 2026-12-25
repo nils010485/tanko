@@ -47,7 +47,7 @@ export function loadSettings(db: Database): ScheduleSettings {
     } catch {
         /* fall back to defaults */
     }
-    return { ...DEFAULTS, notifications: { ...DEFAULTS.notifications } };
+    return { ...DEFAULTS, notifications: { ...DEFAULTS.notifications, events: { ...DEFAULTS.notifications.events } } };
 }
 
 export function saveSettings(db: Database, settings: ScheduleSettings): void {

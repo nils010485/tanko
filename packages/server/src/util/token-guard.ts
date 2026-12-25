@@ -11,13 +11,29 @@ import type { OidcAuthService } from '../auth/oidc.js';
 
 export const apiToken = crypto.randomUUID();
 
+function safeEqualToken(actual: unknown, expected: string): boolean {
+    if (typeof actual !== 'string') {
+        return false;
+    }
+    const a = Buffer.from(actual);
+    const b = Buffer.from(expected);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 export function registerTokenGuard(app: FastifyInstance, auth?: OidcAuthService, options?: { publicUrl?: string }): void {
     const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
-    if (options?.publicUrl) {
+    const publicUrl = options?.publicUrl ?? process.env.PUBLIC_URL;
+    if (publicUrl) {
         try {
-            allowedHosts.add(new URL(options.publicUrl).hostname.toLowerCase());
+            allowedHosts.add(new URL(publicUrl).hostname.toLowerCase());
         } catch {
             // malformed public URL: local hosts only
+        }
+    }
+    for (const extra of (process.env.ALLOWED_HOSTS ?? '').split(',')) {
+        const trimmed = extra.trim().toLowerCase();
+        if (trimmed) {
+            allowedHosts.add(trimmed);
         }
     }
     app.get('/api/bootstrap', async (request, reply) => {
@@ -56,7 +72,7 @@ export function registerTokenGuard(app: FastifyInstance, auth?: OidcAuthService,
         if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') {
             return;
         }
-        if (request.headers[TOKEN_HEADER] !== apiToken) {
+        if (!safeEqualToken(request.headers[TOKEN_HEADER], apiToken)) {
             return reply.code(403).send({ error: 'Invalid or missing API token' });
         }
     });

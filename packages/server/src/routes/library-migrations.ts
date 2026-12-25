@@ -26,13 +26,20 @@ export function registerLibraryMigrationsRoutes(app: FastifyInstance, deps: Libr
                 if (queue.hasPendingJobs(entry.id)) {
                     return { outcome: 'skipped', detail: 'ignorée (téléchargements en cours)' };
                 }
-                const outcome = await failover.maybeMigrate({ id: entry.id, sourceId: entry.sourceId, title: entry.title });
-                return {
-                    outcome,
-                    detail: failoverDetail(outcome),
-                    hit: outcome === 'migrated',
-                    level: outcome === 'migrated' ? 'info' : 'warn'
-                };
+                if (!failover.tryBeginProbe(entry.id)) {
+                    return { outcome: 'skipped', detail: 'ignorée (recherche déjà en cours)' };
+                }
+                try {
+                    const outcome = await failover.maybeMigrate({ id: entry.id, sourceId: entry.sourceId, title: entry.title });
+                    return {
+                        outcome,
+                        detail: failoverDetail(outcome),
+                        hit: outcome === 'migrated',
+                        level: outcome === 'migrated' ? 'info' : 'warn'
+                    };
+                } finally {
+                    failover.endProbe(entry.id);
+                }
             }
         });
     });
@@ -100,11 +107,14 @@ export function registerLibraryMigrationsRoutes(app: FastifyInstance, deps: Libr
 
     app.post<{ Params: { entryId: string }; Body: { apply: boolean } }>('/api/library/:entryId/rematch/confirm', async (request, reply) => {
         const { entryId } = request.params;
+        if (typeof request.body?.apply !== 'boolean') {
+            return reply.code(400).send({ error: 'Body must contain boolean "apply"' });
+        }
         const entry = store.getEntry(Number(entryId));
         if (!entry?.migrationSuggestion) {
             return reply.code(404).send({ error: 'Aucune suggestion en attente' });
         }
-        if (request.body?.apply) {
+        if (request.body.apply) {
             if (queue.hasPendingJobs(Number(entryId))) {
                 return assertNoRunningDownloads(reply);
             }
@@ -164,12 +174,15 @@ export function registerLibraryMigrationsRoutes(app: FastifyInstance, deps: Libr
         }
     });
     app.post<{ Params: { entryId: string } }>('/api/library/:entryId/migration/rollback', async (request, reply) => {
-        const { entryId } = request.params;
-        const ok = store.rollbackMigration(Number(entryId));
+        const id = Number(request.params.entryId);
+        if (queue.hasPendingJobs(id)) {
+            return assertNoRunningDownloads(reply);
+        }
+        const ok = store.rollbackMigration(id);
         if (!ok) {
             return reply.code(404).send({ error: 'Aucune migration à annuler' });
         }
-        const entry = publishEntry(Number(entryId));
+        const entry = publishEntry(id);
         return { ok: true, entry };
     });
 }

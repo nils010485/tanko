@@ -31,10 +31,9 @@ export interface ScanResult {
 
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif']);
 
-/** Also match frequent misspellings of the chapter marker. */
 const CHAPTER_MARKER = '(?:ch(?:apter|aopter|apoter|apte|ap)?|épisode|episode)';
 
-const CHAPTER_NUMBER_PATTERN = new RegExp(`\\b${CHAPTER_MARKER}\\b[\\s._#-]*(\\d+(?:[.,]\\d+)?)`, 'i');
+const CHAPTER_NUMBER_PATTERN = new RegExp(`(?:^|[^\\p{L}\\p{N}])${CHAPTER_MARKER}(?:[\\s._#-]+|(?=\\d))(\\d+(?:[.,]\\d+)?)`, 'iu');
 
 /** Extract a chapter number from a filename or chapter title. */
 export function parseChapterNumber(text: string): number | null {

@@ -162,7 +162,6 @@ export default function Series({
         }
     }, [entryId, toast]);
 
-    // switching series restarts from a clean slate
     useEffect(() => {
         setChapters(null);
         setChapterQuery('');
@@ -175,19 +174,63 @@ export default function Series({
         setLinked(null);
         setMissingDialog(false);
         void loadChapters();
+        return () => {
+            requestSeq.current++;
+            pickerSeq.current++;
+            previewSeq.current++;
+        };
     }, [loadChapters]);
+
+    const { jobsActive, failedRetrying, missingOnly, failedCount, failedExhausted, pendingCount } = useMemo(() => {
+        let active = false;
+        let retrying = 0;
+        let missing = 0;
+        let failed = 0;
+        let exhausted = 0;
+        let fresh = 0;
+        for (const chapter of chapters ?? []) {
+            if (chapter.status === 'queued' || chapter.status === 'downloading') {
+                active = true;
+            } else if (chapter.status === 'missing') {
+                missing++;
+            } else if (chapter.status === 'new') {
+                fresh++;
+            } else if (chapter.status === 'failed') {
+                failed++;
+                if (chapter.retryExhausted) {
+                    exhausted++;
+                } else if (chapter.retryPlanned) {
+                    retrying++;
+                }
+            }
+        }
+        return {
+            jobsActive: active,
+            failedRetrying: retrying,
+            missingOnly: missing,
+            failedCount: failed,
+            failedExhausted: exhausted,
+            pendingCount: fresh + missing + failed
+        };
+    }, [chapters]);
 
     // poll while a chapter is in flight (4 s), or a failed one still has
     // fast-ladder retries pending (30 s - a requeue can only land at a
     // backoff slot); a paused entry freezes retries, so no polling either
-    const jobsActive = chapters?.some(chapter => chapter.status === 'queued' || chapter.status === 'downloading') ?? false;
-    const failedRetrying = chapters?.filter(chapter => chapter.status === 'failed' && chapter.retryPlanned && !chapter.retryExhausted).length ?? 0;
+    const hasFailedRetrying = failedRetrying > 0;
     const retriesFrozen = entry?.paused ?? false;
     useEffect(() => {
-        if (!jobsActive && (retriesFrozen || failedRetrying === 0)) return;
-        const timer = setInterval(() => void loadChapters(), jobsActive ? 4000 : 30000);
+        if (!jobsActive && (retriesFrozen || !hasFailedRetrying)) return;
+        const timer = setInterval(
+            () => {
+                if (document.visibilityState !== 'hidden') {
+                    void loadChapters();
+                }
+            },
+            jobsActive ? 4000 : 30000
+        );
         return () => clearInterval(timer);
-    }, [jobsActive, retriesFrozen, failedRetrying, loadChapters]);
+    }, [jobsActive, retriesFrozen, hasFailedRetrying, loadChapters]);
 
     useEscapeKey(closePreview, preview !== null);
     useEscapeKey(() => {
@@ -245,18 +288,32 @@ export default function Series({
 
     const rematch = () => actions.rematch(entryTarget(), 'rematch');
 
+    const loadLinked = async (seq?: number) => {
+        try {
+            const list = await api.linkedSources(entryId);
+            if (seq === undefined || pickerSeq.current === seq) {
+                setLinked(list);
+            }
+        } catch {
+            if (seq === undefined || pickerSeq.current === seq) {
+                setLinked([]);
+            }
+        }
+    };
+
     /** Open the manual source picker: same series on the other sources, with
      *  chapter counts so a starved current source is obvious. */
     const openPicker = async () => {
         const seq = ++pickerSeq.current;
         setPicker({ open: true, loading: true, error: '', data: null });
+        setLinked(null);
+        void loadLinked(seq);
         try {
             const data = await api.entryAlternatives(entryId);
             if (pickerSeq.current !== seq) {
                 return;
             }
             setPicker({ open: true, loading: false, error: '', data });
-            void loadLinked();
             if (data.autoAliases) {
                 await refreshLibrary();
             }
@@ -264,18 +321,7 @@ export default function Series({
             if (pickerSeq.current !== seq) {
                 return;
             }
-            setLinked([]); // a failed crawl must not leave the linked list loading forever
             setPicker({ open: true, loading: false, error: (error as Error).message, data: null });
-        }
-    };
-
-    /** Linked provenances of the same work: failover prefers them and the
-     *  user can migrate to one manually. Loaded with the picker. */
-    const loadLinked = async () => {
-        try {
-            setLinked(await api.linkedSources(entryId));
-        } catch {
-            setLinked([]); // a failed fetch must not break the picker
         }
     };
 
@@ -332,7 +378,8 @@ export default function Series({
     };
 
     const migrateTo = async (target: SourceAlternativeDto) => {
-        setMigratingTo(target.sourceId);
+        if (migratingTo !== null) return;
+        setMigratingTo(`${target.sourceId}:${target.mangaId}`);
         try {
             const result = await api.migrateToSource(entryId, target);
             toast.success(t('library.migratedKept', { title: entry?.title ?? '', kept: result.kept, total: result.total }));
@@ -422,12 +469,6 @@ export default function Series({
             </div>
         );
     }
-
-    const missingOnly = chapters?.filter(chapter => chapter.status === 'missing').length ?? 0;
-    const failedCount = chapters?.filter(chapter => chapter.status === 'failed').length ?? 0;
-    const failedExhausted = chapters?.filter(chapter => chapter.status === 'failed' && chapter.retryExhausted).length ?? 0;
-    // the single Sonarr-style action grabs everything not on disk yet
-    const pendingCount = (chapters?.filter(chapter => chapter.status === 'new').length ?? 0) + missingOnly + failedCount;
 
     const chapterNode = (chapter: LibraryChapterDto) => (
         <span className="flex flex-none items-center gap-1.5">
@@ -573,7 +614,7 @@ export default function Series({
                 <div className="rounded-xl border border-dashed border-line px-6 py-8 text-center text-sm text-faint">{t('series.filterNoMatch')}</div>
             ) : (
                 <ChapterList
-                    items={visibleChapters.map(chapter => ({ key: String(chapter.id), title: chapter.title, node: chapterNode(chapter) }))}
+                    items={visibleChapters.map(chapter => ({ key: String(chapter.id), title: chapter.title, renderNode: () => chapterNode(chapter) }))}
                     selection={{ selected: selectedChapters, onChange: setSelectedChapters }}
                     resetKey={entryId}
                 />

@@ -1,12 +1,12 @@
-import type { SourceRegistry } from '@tanko/core';
+import { HostGate, type SourceRegistry } from '@tanko/core';
 import type { FastifyInstance } from 'fastify';
 import { ByteBudgetCache } from '../util/image-cache.js';
-import { assertPublicHttpUrl, fetchGuarded, IMAGE_SECURITY_HEADERS, readImageResponse } from '../util/net-guard.js';
+import { assertPublicHttpUrl, BlockedUrlError, fetchGuarded, IMAGE_SECURITY_HEADERS, readImageResponse } from '../util/net-guard.js';
 
 const FETCH_TIMEOUT_MS = 10_000;
-/** Total RAM the image cache may use. */
-const MAX_CACHE_BYTES = 400 * 1024 * 1024;
+const MAX_CACHE_BYTES = Number(process.env.TANKO_IMAGE_CACHE_BYTES) || 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_HOST_CONCURRENCY = 6;
 const USER_AGENTS = [
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
     'Tanko (+https://github.com/nils010485/tanko)'
@@ -17,7 +17,7 @@ interface CacheEntry {
     body: Buffer;
 }
 
-type Attempt = { image: CacheEntry } | { error: string; retryable: boolean };
+type Attempt = { image: CacheEntry } | { error: string; retryable: boolean; blocked?: boolean };
 
 async function fetchImage(target: URL, referer: string, userAgent: string): Promise<Attempt> {
     let response: Response;
@@ -31,18 +31,28 @@ async function fetchImage(target: URL, referer: string, userAgent: string): Prom
             },
             signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
         });
-    } catch {
+    } catch (error) {
+        if (error instanceof BlockedUrlError) {
+            return { error: error.message, retryable: false, blocked: true };
+        }
         return { error: 'Failed to fetch remote image', retryable: false };
     }
 
     try {
         const result = await readImageResponse(response, MAX_IMAGE_BYTES);
         if (!result.ok) {
-            return { error: `Remote host returned ${result.status}`, retryable: true };
+            const retryable =
+                (result.status >= 200 && result.status < 300) ||
+                result.status === 401 ||
+                result.status === 403 ||
+                result.status === 406 ||
+                result.status === 429;
+            return { error: `Remote host returned ${result.status}`, retryable };
         }
         return { image: { contentType: result.contentType, body: result.body } };
-    } catch {
-        return { error: 'Remote image is too large', retryable: false };
+    } catch (error) {
+        const message = (error as Error)?.message || '';
+        return { error: /too large/i.test(message) ? 'Remote image is too large' : 'Failed to read remote image', retryable: false };
     }
 }
 
@@ -71,6 +81,8 @@ async function sourceSite(sourceRegistry: SourceRegistry, sourceId: string | und
 
 export function registerImageRoutes(app: FastifyInstance, sourceRegistry: SourceRegistry): void {
     const cache = new ByteBudgetCache<CacheEntry>(MAX_CACHE_BYTES, entry => entry.body.length);
+    const hostGate = new HostGate(IMAGE_HOST_CONCURRENCY);
+    const inflight = new Map<string, Promise<Attempt>>();
 
     app.get<{ Querystring: { url?: string; sourceId?: string } }>('/api/image', async (request, reply) => {
         const raw = request.query.url;
@@ -79,14 +91,17 @@ export function registerImageRoutes(app: FastifyInstance, sourceRegistry: Source
         }
 
         const site = await sourceSite(sourceRegistry, request.query.sourceId);
-        let target: URL;
+        let parsed: URL;
         try {
-            target = await assertPublicHttpUrl(site ? new URL(raw, site).href : raw);
+            parsed = new URL(site ? new URL(raw, site).href : raw);
         } catch {
             return reply.code(400).send({ error: 'Invalid or blocked "url" parameter' });
         }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return reply.code(400).send({ error: 'Invalid or blocked "url" parameter' });
+        }
 
-        const cached = cache.get(target.href);
+        const cached = cache.get(parsed.href);
         if (cached) {
             return reply
                 .headers(IMAGE_SECURITY_HEADERS)
@@ -96,10 +111,31 @@ export function registerImageRoutes(app: FastifyInstance, sourceRegistry: Source
                 .send(cached.body);
         }
 
+        let target: URL;
+        try {
+            target = await assertPublicHttpUrl(parsed.href);
+        } catch (error) {
+            return reply
+                .code(error instanceof BlockedUrlError ? 400 : 502)
+                .send({ error: error instanceof BlockedUrlError ? 'Invalid or blocked "url" parameter' : 'Failed to resolve remote host' });
+        }
+
         const referer = site ?? `${target.origin}/`;
-        const attempt = await fetchFirstImage(target, referer);
+        const key = `${target.href}\0${referer}`;
+        let pending = inflight.get(key);
+        if (!pending) {
+            pending = hostGate
+                .run(target.href, () => fetchFirstImage(target, referer))
+                .finally(() => {
+                    if (inflight.get(key) === pending) {
+                        inflight.delete(key);
+                    }
+                });
+            inflight.set(key, pending);
+        }
+        const attempt = await pending;
         if ('error' in attempt) {
-            return reply.code(502).send({ error: attempt.error });
+            return reply.code(attempt.blocked ? 400 : 502).send({ error: attempt.error });
         }
 
         const image = attempt.image;

@@ -138,7 +138,13 @@ export class SourceHealthService {
                     message: `Health check: ${adapter.label}...`
                 });
             }
-            const result = await adapter.checkHealth();
+            const startedAt = Date.now();
+            let result: { ok: boolean; latencyMs: number; error?: string; via?: 'http' | 'browser' };
+            try {
+                result = await adapter.checkHealth();
+            } catch (error) {
+                result = { ok: false, latencyMs: Date.now() - startedAt, error: (error as Error)?.message || String(error) };
+            }
             const checkedAt = this._recordResult(sourceId, result);
             return {
                 sourceId,

@@ -67,6 +67,11 @@ export class LegacySourceAdapter implements SourceAdapter {
     }
 
     async initialize(): Promise<void> {
+        const target = this._poolTarget();
+        if (target) {
+            await target.pool.run(this.id, target.filePath, 'initialize', [], currentAbortSignal());
+            return;
+        }
         if (!this.connector.initialized) {
             await this.connector.initialize();
         }
@@ -148,6 +153,7 @@ export class LegacySourceAdapter implements SourceAdapter {
             // instead stack live timers across a full source sweep
             const response: Response = await globalThis.Engine.Request.fetch(request, 20000);
             if (response.status >= 500) {
+                await response.body?.cancel().catch(() => undefined);
                 return { ok: false, latencyMs: Date.now() - startedAt, error: `HTTP ${response.status}` };
             }
             const body = await response.text();

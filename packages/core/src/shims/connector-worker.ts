@@ -16,15 +16,16 @@
  *    this process (TANKO_EVAL_INPROCESS=1) instead of forking a nested child;
  *  - Chromium stays on the host: anti-bot rendering is a 'render' round-trip.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { pathToFileURL } from 'node:url';
 import type { EngineContext } from '../engine.js';
 import type { LegacyChapter, LegacyConnector, LegacyManga } from '../legacy-types.js';
 import { searchLegacyMangas } from '../sources/legacy-search.js';
 import { errorMessage } from '../sources/types.js';
-import { currentAbortSignal, raceAbort, withAbortScope } from './abort-scope.js';
+import { abortReason, currentAbortSignal, raceAbort, withAbortScope } from './abort-scope.js';
 import { isAntiBotShell } from './browser.js';
 import { evaluateIsolated } from './evaluate.js';
-import type { FetchVia, WireRequest, WireResponse } from './evaluate-child.js';
+import { type FetchVia, type WireRequest, type WireResponse, wireBodyToBuffer } from './evaluate-child.js';
 import { installGlobals } from './globals.js';
 
 export interface RenderOptions {
@@ -50,18 +51,14 @@ export type ConnectorEvent =
     | { type: 'loaded'; connectorId: string; ok: false; error: string }
     | { type: 'op-result'; opId: number; ok: true; value: unknown }
     | { type: 'op-result'; opId: number; ok: false; error: string }
-    | { type: 'fetch'; reqId: number; request: WireRequest }
-    | { type: 'render'; reqId: number; url: string; opts: RenderOptions };
+    | { type: 'fetch'; reqId: number; opId?: number; sandboxed?: boolean; pageUrl?: string; request: WireRequest }
+    | { type: 'render'; reqId: number; opId?: number; url: string; opts: RenderOptions };
 
 /** Default budget of a single proxied request (matches HeadlessRequest.fetch). */
 const DEFAULT_FETCH_TIMEOUT_MS = 60_000;
 
 type Reply = { resolve: (value: unknown) => void; reject: (error: Error) => void };
-
-/** IPC values must be structured-cloneable; a non-cloneable result is a real failure, not silently coerced. */
-function transferable(value: unknown): unknown {
-    return structuredClone(value);
-}
+const currentOpIdStorage = new AsyncLocalStorage<number>();
 
 function startConnectorWorker(): void {
     // the pool forks this entry with a minimal env (no host secrets/proxies);
@@ -79,7 +76,11 @@ function startConnectorWorker(): void {
     const replies = new Map<number, Reply>();
     let nextRequestId = 1;
 
-    const ask = <T>(payload: { type: 'fetch'; request: WireRequest } | { type: 'render'; url: string; opts: RenderOptions }): Promise<T> => {
+    const ask = <T>(
+        payload:
+            | { type: 'fetch'; opId?: number; sandboxed?: boolean; pageUrl?: string; request: WireRequest }
+            | { type: 'render'; opId?: number; url: string; opts: RenderOptions }
+    ): Promise<T> => {
         const reqId = nextRequestId++;
         return new Promise<T>((resolve, reject) => {
             replies.set(reqId, { resolve: value => resolve(value as T), reject });
@@ -106,17 +107,34 @@ function startConnectorWorker(): void {
     };
 
     // the host owns the session: this side only ships plain-wire requests
-    const wireRequest = async (request: WireRequest): Promise<WireResponse> => {
-        const answer = ask<WireResponse>({ type: 'fetch', request });
-        const signal = currentAbortSignal();
+    const wireRequest = async (request: WireRequest, options: { signal?: AbortSignal; sandboxed?: boolean; pageUrl?: string } = {}): Promise<WireResponse> => {
+        const scope = currentAbortSignal();
+        const signal = scope && options.signal ? AbortSignal.any([scope, options.signal]) : (scope ?? options.signal);
+        if (signal?.aborted) {
+            throw abortReason(signal);
+        }
+        const answer = ask<WireResponse>({
+            type: 'fetch',
+            opId: currentOpIdStorage.getStore(),
+            sandboxed: options.sandboxed,
+            pageUrl: options.pageUrl,
+            request
+        });
         return signal ? await raceAbort(answer, signal) : await answer;
     };
 
     const responseOf = async (request: Request, timeoutMs: number): Promise<{ response: Response; url: string }> => {
-        const bodyB64 = request.method === 'GET' || request.method === 'HEAD' ? undefined : Buffer.from(await request.arrayBuffer()).toString('base64');
-        const wire = await wireRequest({ url: request.url, method: request.method, headers: [...request.headers.entries()], bodyB64, timeoutMs });
+        const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : new Uint8Array(await request.arrayBuffer());
+        const wire = await wireRequest(
+            { url: request.url, method: request.method, headers: [...request.headers.entries()], body, timeoutMs },
+            { signal: request.signal }
+        );
         const nullBody = wire.status === 204 || wire.status === 205 || wire.status === 304;
-        const response = new Response(nullBody ? null : Buffer.from(wire.bodyB64, 'base64'), { status: wire.status, headers: wire.headers });
+        const responseBytes = nullBody ? null : wireBodyToBuffer(wire);
+        const response = new Response(responseBytes, {
+            status: wire.status,
+            headers: wire.headers
+        });
         // a Response built from a buffer carries no url: the host reports the redirect target
         return { response, url: wire.url || request.url };
     };
@@ -132,20 +150,25 @@ function startConnectorWorker(): void {
     let sessionUserAgent = '';
 
     const renderOf = async (url: string, timeoutMs: number): Promise<RenderResult> => {
-        const answer = ask<RenderResult>({ type: 'render', url, opts: { timeoutMs } });
         const signal = currentAbortSignal();
+        if (signal?.aborted) {
+            throw abortReason(signal);
+        }
+        const answer = ask<RenderResult>({ type: 'render', opId: currentOpIdStorage.getStore(), url, opts: { timeoutMs } });
         return signal ? await raceAbort(answer, signal) : await answer;
     };
 
     // emulates the legacy BrowserWindow: plain HTTP first, real browser only
     // for an anti-bot shell (the host decides - Chromium never runs here)
     const fetchUI = async (input: RequestInfo | URL, script?: string, timeout = DEFAULT_FETCH_TIMEOUT_MS): Promise<unknown> => {
+        const deadline = Date.now() + timeout;
         const request = input instanceof Request ? input : new Request(input);
         const answer = await responseOf(request, timeout);
         let html = await answer.response.text();
         let finalUrl = answer.url;
-        if (isAntiBotShell(html, answer.response.status)) {
-            const rendered = await renderOf(finalUrl, Math.min(timeout, 30_000)).catch(() => undefined);
+        const remainingForRender = deadline - Date.now();
+        if (isAntiBotShell(html, answer.response.status) && remainingForRender > 1000) {
+            const rendered = await renderOf(finalUrl, Math.min(remainingForRender, 30_000)).catch(() => undefined);
             if (rendered && !isAntiBotShell(rendered.html)) {
                 html = rendered.html;
                 finalUrl = rendered.finalUrl;
@@ -154,9 +177,10 @@ function startConnectorWorker(): void {
         if (!script) {
             return undefined;
         }
-        const via: FetchVia = wire => wireRequest(wire);
+        const remaining = Math.max(1000, deadline - Date.now());
+        const via: FetchVia = wire => wireRequest(wire, { sandboxed: true, pageUrl: finalUrl });
         return evaluateIsolated(
-            { url: finalUrl, html, script, timeoutMs: timeout, inlineTimeout: Math.min(timeout, 10_000), userAgent: sessionUserAgent },
+            { url: finalUrl, html, script, timeoutMs: remaining, inlineTimeout: Math.min(remaining, 10_000), userAgent: sessionUserAgent },
             via
         );
     };
@@ -287,11 +311,17 @@ function startConnectorWorker(): void {
             }
             // the op scope aborts every fetch it started: 'cancel' then stops
             // the connector's crawl without waiting for its own timeouts
-            const value = await withAbortScope(scope => {
-                opScopes.set(message.opId, scope);
-                return raceAbort(runMethod(connector, message.method, message.args), scope.signal);
-            });
-            send({ type: 'op-result', opId: message.opId, ok: true, value: transferable(value) });
+            const value = await currentOpIdStorage.run(message.opId, () =>
+                withAbortScope(scope => {
+                    opScopes.set(message.opId, scope);
+                    return raceAbort(runMethod(connector, message.method, message.args), scope.signal);
+                })
+            );
+            try {
+                send({ type: 'op-result', opId: message.opId, ok: true, value });
+            } catch (cloneError) {
+                send({ type: 'op-result', opId: message.opId, ok: false, error: errorMessage(cloneError) });
+            }
         } catch (error) {
             send({ type: 'op-result', opId: message.opId, ok: false, error: errorMessage(error) });
         } finally {

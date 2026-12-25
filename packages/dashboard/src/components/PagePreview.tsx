@@ -52,15 +52,23 @@ export function PagePreview({
                 ) : (pages || []).length === 0 ? (
                     <div className="py-10 text-center text-sm text-faint">{t('discover.noPages')}</div>
                 ) : (
-                    (pages || []).map((url, index) => (
-                        <img
-                            key={url}
-                            src={`/api/sources/${encodeURIComponent(sourceId)}/page-image?url=${encodeURIComponent(url)}`}
-                            alt={`page ${index + 1}`}
-                            loading="lazy"
-                            className="mx-auto min-h-[420px] w-full max-w-xl rounded-md border border-line object-contain"
-                        />
-                    ))
+                    (() => {
+                        const seen = new Map<string, number>();
+                        return (pages || []).map((url, index) => {
+                            const count = (seen.get(url) ?? 0) + 1;
+                            seen.set(url, count);
+                            return (
+                                <img
+                                    key={count === 1 ? url : `${url}#${count}`}
+                                    src={`/api/sources/${encodeURIComponent(sourceId)}/page-image?url=${encodeURIComponent(url)}`}
+                                    alt={`page ${index + 1}`}
+                                    loading="lazy"
+                                    decoding="async"
+                                    className="mx-auto min-h-[420px] w-full max-w-xl rounded-md border border-line object-contain"
+                                />
+                            );
+                        });
+                    })()
                 )}
             </div>
         </Modal>

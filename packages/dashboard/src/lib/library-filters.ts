@@ -36,6 +36,13 @@ function checkedAt(entry: LibraryEntryDto): number {
     return entry.lastCheckedAt ? Date.parse(entry.lastCheckedAt) : 0;
 }
 
+function compareIsoDesc(a?: string, b?: string): number {
+    const left = a ?? '';
+    const right = b ?? '';
+    if (left === right) return 0;
+    return right > left ? 1 : -1;
+}
+
 function isStale(entry: LibraryEntryDto): boolean {
     return Date.now() - checkedAt(entry) > STALE_DAYS * 86_400_000;
 }
@@ -65,7 +72,7 @@ export const FILTER_PREDS: Record<FilterId, (entry: LibraryEntryDto) => boolean>
     paused: entry => entry.paused === true
 };
 export const SORTERS: Record<SortKey, (a: LibraryEntryDto, b: LibraryEntryDto) => number> = {
-    recent: (a, b) => checkedAt(b) - checkedAt(a),
+    recent: (a, b) => compareIsoDesc(a.lastCheckedAt, b.lastCheckedAt),
     title: (a, b) => a.title.localeCompare(b.title),
     progress: (a, b) => progressOf(a) - progressOf(b),
     new: (a, b) => b.newCount - a.newCount,

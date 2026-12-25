@@ -146,7 +146,12 @@ export function registerLibraryEntriesRoutes(app: FastifyInstance, deps: Library
     // list entries whose files disappeared from the library folder (dry-run).
     // Local Activity job + feed lines: a resync on a large library can block
     // for a while and must stay visible while it runs.
-    app.post('/api/library/rescan', async () => {
+    let rescanRunning = false;
+    app.post('/api/library/rescan', async (_request, reply) => {
+        if (rescanRunning) {
+            return reply.code(409).send({ error: 'Une resynchronisation disque est déjà en cours' });
+        }
+        rescanRunning = true;
         let cancelled = false;
         const handle = jobs.begin('library.rescan', 'Resynchronisation disque', 1, {
             onCancel: () => {
@@ -185,6 +190,7 @@ export function registerLibraryEntriesRoutes(app: FastifyInstance, deps: Library
             });
             throw error;
         } finally {
+            rescanRunning = false;
             handle?.finish(cancelled);
         }
     });
@@ -291,13 +297,17 @@ export function registerLibraryEntriesRoutes(app: FastifyInstance, deps: Library
                             break; // vanished or failover unavailable - failed
                         }
                         // skip: the next rematch run picks the entry up again
-                        if (queue.hasPendingJobs(id)) {
+                        if (queue.hasPendingJobs(id) || !failover.tryBeginProbe(id)) {
                             outcome = 'skip';
                             break;
                         }
-                        await failover.maybeMigrate({ id, sourceId: entry.sourceId, title: entry.title });
-                        outcome = 'ok';
-                        publishEntry(id);
+                        try {
+                            await failover.maybeMigrate({ id, sourceId: entry.sourceId, title: entry.title });
+                            outcome = 'ok';
+                            publishEntry(id);
+                        } finally {
+                            failover.endProbe(id);
+                        }
                         break;
                     }
                     case 'delete': {

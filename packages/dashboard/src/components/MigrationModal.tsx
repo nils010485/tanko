@@ -251,7 +251,17 @@ export function MigrationModal({
                         </p>
                     )}
                 </div>
-                <button type="button" title={t('common.close')} onClick={onClose} className="flex-none p-1 text-faint transition-colors hover:text-fg">
+                <button
+                    type="button"
+                    title={t('common.close')}
+                    disabled={!!busy}
+                    onClick={() => {
+                        if (!busyRef.current) {
+                            onClose();
+                        }
+                    }}
+                    className="flex-none p-1 text-faint transition-colors hover:text-fg disabled:opacity-40"
+                >
                     <IconX size={16} />
                 </button>
             </div>

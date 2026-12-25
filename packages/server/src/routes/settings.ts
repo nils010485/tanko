@@ -135,39 +135,61 @@ const QUEUE_BOUNDS = {
 /** Disk usage moves slowly and the walk is expensive (tens of thousands of
  *  CBZ) - serve the last result for a minute instead of walking repeatedly. */
 const SIZE_CACHE_TTL_MS = 60 * 1000;
+const STAT_CONCURRENCY = 24;
 let sizeCache: { directory: string; bytes: number; at: number } | null = null;
+const sizeInflight = new Map<string, Promise<number>>();
 
-/** Total size in bytes of all files under a directory (recursive, async:
- *  the sync walk used to freeze the event loop on every GET /api/settings). */
 export async function directorySize(directory: string): Promise<number> {
     // keyed by directory: the data directory can be retargeted at runtime
     if (sizeCache && sizeCache.directory === directory && Date.now() - sizeCache.at < SIZE_CACHE_TTL_MS) {
         return sizeCache.bytes;
     }
-    let total = 0;
-    const walk = async (dir: string): Promise<void> => {
-        let entries: fs.Dirent[];
-        try {
-            entries = await fsp.readdir(dir, { withFileTypes: true });
-        } catch {
-            return;
+    const existing = sizeInflight.get(directory);
+    if (existing) {
+        return existing;
+    }
+    const compute = (async () => {
+        let total = 0;
+        const dirs = [directory];
+        const files: string[] = [];
+        while (dirs.length > 0) {
+            const dir = dirs.pop() as string;
+            let entries: fs.Dirent[];
+            try {
+                entries = await fsp.readdir(dir, { withFileTypes: true });
+            } catch {
+                continue;
+            }
+            for (const entry of entries) {
+                const full = path.join(dir, entry.name);
+                if (entry.isDirectory()) {
+                    dirs.push(full);
+                } else if (entry.isFile()) {
+                    files.push(full);
+                }
+            }
         }
-        for (const entry of entries) {
-            const full = path.join(dir, entry.name);
-            if (entry.isDirectory()) {
-                await walk(full);
-            } else if (entry.isFile()) {
+        let cursor = 0;
+        const worker = async () => {
+            while (cursor < files.length) {
+                const full = files[cursor++];
                 try {
                     total += (await fsp.stat(full)).size;
                 } catch {
                     /* skip unreadable files */
                 }
             }
+        };
+        await Promise.all(Array.from({ length: Math.min(STAT_CONCURRENCY, files.length) }, worker));
+        sizeCache = { directory, bytes: total, at: Date.now() };
+        return total;
+    })().finally(() => {
+        if (sizeInflight.get(directory) === compute) {
+            sizeInflight.delete(directory);
         }
-    };
-    await walk(directory);
-    sizeCache = { directory, bytes: total, at: Date.now() };
-    return total;
+    });
+    sizeInflight.set(directory, compute);
+    return compute;
 }
 
 export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueue, db: Database, covers?: CoverService): void {

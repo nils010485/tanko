@@ -12,12 +12,13 @@ import type { StoreContext } from './context.js';
 import { seriesDirectory } from './context.js';
 import type { EntryRow } from './rows.js';
 
-/** Whether a library entry already owns this relative directory (matched on
- *  the case/punctuation-insensitive key, like the on-disk folder lookup). */
-function directoryTaken(ctx: StoreContext, rel: string): boolean {
-    const wanted = directoryKey(rel);
+function loadTakenKeys(ctx: StoreContext): Set<string> {
     const rows = ctx.q.all<{ directory: string }>('SELECT directory FROM library WHERE directory IS NOT NULL');
-    return rows.some(row => directoryKey(row.directory) === wanted);
+    const keys = new Set<string>();
+    for (const row of rows) {
+        keys.add(directoryKey(row.directory));
+    }
+    return keys;
 }
 
 /** Relative ('/'-separated) form of `directory` when it lies inside the data
@@ -50,26 +51,36 @@ function subDirectories(base: string, parent: string[]): string[] {
  * a sibling. The suffix is numeric on purpose: source labels and team names
  * change, a rank does not.
  */
-export function allocateDirectory(ctx: StoreContext, opts: { title: string; sourceLabel: string; layout: DirectoryLayout }): string {
+export function allocateDirectory(ctx: StoreContext, opts: { title: string; sourceLabel: string; layout: DirectoryLayout }, takenKeys?: Set<string>): string {
+    const taken = takenKeys ?? loadTakenKeys(ctx);
     const base = ctx.queueSettings.dataDirectory;
     const leaf = sanitizeName(opts.title);
     const parent = opts.layout === 'series' ? [] : [sanitizeName(opts.sourceLabel)];
     const rel = (name: string): string => [...parent, name].join('/');
     const siblings = subDirectories(base, parent);
+    const siblingsByKey = new Map<string, string>();
+    for (const sibling of siblings) {
+        const key = directoryKey(sibling);
+        if (!siblingsByKey.has(key)) {
+            siblingsByKey.set(key, sibling);
+        }
+    }
     for (let rank = 1; rank <= 99; rank++) {
         const name = rank === 1 ? leaf : `${leaf} (${rank})`;
-        if (directoryTaken(ctx, rel(name))) {
+        const candidateRel = rel(name);
+        if (taken.has(directoryKey(candidateRel))) {
             continue;
         }
-        const match = siblings.find(sibling => directoryKey(sibling) === directoryKey(name));
+        const match = siblingsByKey.get(directoryKey(name));
         if (match) {
+            const matchRel = rel(match);
             // adopt the on-disk spelling unless it belongs to another entry
-            if (!directoryTaken(ctx, rel(match))) {
-                return rel(match);
+            if (!taken.has(directoryKey(matchRel))) {
+                return matchRel;
             }
             continue;
         }
-        return rel(name);
+        return candidateRel;
     }
     throw new Error(`Could not allocate a series directory for "${opts.title}"`);
 }
@@ -100,17 +111,23 @@ export function backfillDirectories(ctx: StoreContext): number {
         `SELECT * FROM library WHERE directory IS NULL
          ORDER BY (SELECT COUNT(*) FROM library_chapters WHERE library_chapters.entry_id = library.id AND path IS NOT NULL) DESC, id ASC`
     );
-    const allocate = (row: EntryRow): string =>
-        allocateDirectory(ctx, { title: row.title, sourceLabel: row.source_label, layout: ctx.queueSettings.directoryLayout });
-    let updated = 0;
-    for (const row of rows) {
-        const resolved = seriesDirectory(ctx, row.id, row);
-        let rel = resolved ? relativeOrNull(base, resolved) : null;
-        if (!rel || (directoryTaken(ctx, rel) && !hasRecordedPaths(ctx, row.id, rel))) {
-            rel = allocate(row);
-        }
-        ctx.db.db.prepare('UPDATE library SET directory = ? WHERE id = ?').run(rel, row.id);
-        updated++;
+    if (rows.length === 0) {
+        return 0;
     }
+    const taken = loadTakenKeys(ctx);
+    const update = ctx.db.prepare('UPDATE library SET directory = ? WHERE id = ?');
+    let updated = 0;
+    ctx.db.transaction(() => {
+        for (const row of rows) {
+            const resolved = seriesDirectory(ctx, row.id, row);
+            let rel = resolved ? relativeOrNull(base, resolved) : null;
+            if (!rel || (taken.has(directoryKey(rel)) && !hasRecordedPaths(ctx, row.id, rel))) {
+                rel = allocateDirectory(ctx, { title: row.title, sourceLabel: row.source_label, layout: ctx.queueSettings.directoryLayout }, taken);
+            }
+            update.run(rel, row.id);
+            taken.add(directoryKey(rel));
+            updated++;
+        }
+    });
     return updated;
 }

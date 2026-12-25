@@ -8,6 +8,7 @@ export {
     loadConnectors,
     VENDOR_PATH
 } from './engine.js';
+export { withAbortScope } from './shims/abort-scope.js';
 export type { BrowserProxy, BrowserStatus } from './shims/browser.js';
 export { browserStatus, checkBrowser, closeBrowser, isAntiBotShell, setBrowserProxy } from './shims/browser.js';
 export { HeadlessRequest, HostGate, randomUserAgent, retryAfterMs } from './shims/request.js';

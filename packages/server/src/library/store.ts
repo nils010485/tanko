@@ -19,7 +19,7 @@ import { chapterAllowed } from '../languages.js';
 import { withTimeout } from '../util/timeout.js';
 import * as chapters from './chapters.js';
 import type { StoreContext } from './context.js';
-import { getEntryRow, isDownloaded, makeQueries, seriesDirectory } from './context.js';
+import { createChapterDiskChecker, getEntryRow, makeQueries, seriesDirectory } from './context.js';
 import * as directories from './directories.js';
 import * as migration from './migration.js';
 import * as outages from './outages.js';
@@ -84,13 +84,13 @@ export class LibraryStore {
             sourceLabel: source.label,
             layout: this.ctx.queueSettings.directoryLayout
         });
-        const result = this.ctx.q.get<{ id: number }>(
+        const result = this.ctx.q.get<{ id: number; directory: string | null }>(
             `INSERT INTO library (source_id, source_label, manga_id, title, url, thumbnail, auto_download, last_checked_at, last_chapter_at, added_at, directory)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(source_id, manga_id) DO UPDATE SET title = excluded.title, url = excluded.url,
                 thumbnail = COALESCE(excluded.thumbnail, library.thumbnail),
                 last_chapter_at = excluded.last_chapter_at
-             RETURNING id`,
+             RETURNING id, directory`,
             entry.sourceId,
             source.label,
             entry.mangaId,
@@ -116,15 +116,19 @@ export class LibraryStore {
                 2 * 60 * 1000,
                 `getChapters(${entry.title})`
             );
+            const isOnDisk = createChapterDiskChecker(this.ctx, source.label, entry.title, {
+                id: result.id,
+                directory: result.directory ?? directory
+            });
             snapshot = this.ctx.db.transaction(() => {
-                const insert = this.ctx.db.db.prepare(SQL_INSERT_CHAPTER);
+                const insert = this.ctx.db.prepare(SQL_INSERT_CHAPTER);
                 let count = 0;
                 for (const chapter of chaptersFound) {
                     if (!chapterAllowed(chapter.language, preferred)) {
                         continue;
                     }
                     let status: 'downloaded' | 'missing' | 'new';
-                    if (isDownloaded(this.ctx, source.label, entry.title, chapter.title, { id: result.id, directory })) {
+                    if (isOnDisk(chapter.title)) {
                         status = 'downloaded';
                     } else if (entry.backlog === 'ignore') {
                         status = 'missing';
@@ -223,9 +227,12 @@ export class LibraryStore {
         const key = (candidate: string): string =>
             directoryKey(directories.relativeOrNull(this.ctx.queueSettings.dataDirectory, candidate) ?? path.resolve(candidate));
         const target = key(directory);
-        const rows = this.ctx.q.all<{ id: number }>('SELECT id FROM library WHERE id != ?', entryId);
+        const rows = this.ctx.q.all<EntryRow>('SELECT * FROM library WHERE id != ?', entryId);
         return rows.some(row => {
-            const other = seriesDirectory(this.ctx, row.id);
+            if (row.directory && directoryKey(row.directory) === target) {
+                return true;
+            }
+            const other = seriesDirectory(this.ctx, row.id, row);
             return other != null && key(other) === target;
         });
     }
@@ -304,16 +311,25 @@ export class LibraryStore {
      *  current disk state - a download completed since the dry-run keeps its
      *  entry. Returns the number of entries removed. */
     pruneEntries(ids: number[]): number {
-        let removed = 0;
+        const toDelete: number[] = [];
         for (const id of ids) {
             const row = getEntryRow(this.ctx, id);
-            if (!row || this._deadDirectory(row) === undefined) {
-                continue;
+            if (row && this._deadDirectory(row) !== undefined) {
+                toDelete.push(id);
             }
-            this.purgeJournals(id);
-            removed += Number(this.ctx.db.db.prepare('DELETE FROM library WHERE id = ?').run(id).changes);
         }
-        return removed;
+        if (toDelete.length === 0) {
+            return 0;
+        }
+        return this.ctx.db.transaction(() => {
+            let removed = 0;
+            const del = this.ctx.db.prepare('DELETE FROM library WHERE id = ?');
+            for (const id of toDelete) {
+                this.purgeJournals(id);
+                removed += Number(del.run(id).changes);
+            }
+            return removed;
+        });
     }
 
     /** The entry's last known folder when its files are gone from disk,
@@ -423,18 +439,32 @@ export class LibraryStore {
         if (!source) {
             throw new Error(`Source "${target.sourceId}" not found`);
         }
-        this.ctx.db.db
-            .prepare(
-                `INSERT INTO library_alternatives (entry_id, source_id, source_label, manga_id, title, url, added_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(entry_id, source_id, manga_id) DO UPDATE SET title = excluded.title, url = COALESCE(excluded.url, library_alternatives.url)`
-            )
-            .run(entryId, target.sourceId, source.label, target.mangaId, target.title, target.url || null, new Date().toISOString());
-        const aliases = normalizeAliases(entry.title, [...(JSON.parse(entry.aliases ?? '[]') as string[]), target.title]);
-        if (aliases.length > 0) {
-            this.ctx.db.db.prepare('UPDATE library SET aliases = ? WHERE id = ?').run(JSON.stringify(aliases), entryId);
+        let existingAliases: string[] = [];
+        try {
+            const parsed: unknown = entry.aliases ? JSON.parse(entry.aliases) : [];
+            if (Array.isArray(parsed)) {
+                existingAliases = parsed.filter((item): item is string => typeof item === 'string');
+            }
+        } catch {
+            existingAliases = [];
         }
-        return this.listAlternatives(entryId).find(row => row.source_id === target.sourceId && row.manga_id === target.mangaId);
+        return this.ctx.db.transaction(() => {
+            const inserted = this.ctx.db
+                .prepare(
+                    `INSERT INTO library_alternatives (entry_id, source_id, source_label, manga_id, title, url, added_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT(entry_id, source_id, manga_id) DO UPDATE SET title = excluded.title, url = COALESCE(excluded.url, library_alternatives.url)
+                     RETURNING *`
+                )
+                .get(entryId, target.sourceId, source.label, target.mangaId, target.title, target.url || null, new Date().toISOString()) as
+                | AlternativeRow
+                | undefined;
+            const aliases = normalizeAliases(entry.title, [...existingAliases, target.title]);
+            if (aliases.length > 0) {
+                this.ctx.db.prepare('UPDATE library SET aliases = ? WHERE id = ?').run(JSON.stringify(aliases), entryId);
+            }
+            return inserted;
+        });
     }
 
     listAlternatives(entryId: number): AlternativeRow[] {

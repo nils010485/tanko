@@ -3,10 +3,11 @@
  * constructor options (registry, settings, language preference), passed down
  * by LibraryStore to the extracted modules (outages, chapters, migration).
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import type { SourceRegistry } from '@tanko/core';
 import type { Database } from '../db.js';
-import { chapterPaths, directoryKey, outputExists, resolveSeriesDirectory } from '../downloader/paths.js';
+import { chapterPaths, directoryKey, listChapterEntries, outputExists, resolveSeriesDirectory } from '../downloader/paths.js';
 import type { QueueSettings } from '../downloader/queue.js';
 import type { EntryRow } from './rows.js';
 
@@ -26,14 +27,13 @@ export interface StoreContext {
     getPreferredLanguages?: () => string[];
 }
 
-/** Build the typed query helpers for a database handle. */
 export function makeQueries(db: Database): Queries {
     return {
         all<T>(sql: string, ...params: Array<string | number | null>): T[] {
-            return db.db.prepare(sql).all(...params) as unknown as T[];
+            return db.prepare(sql).all(...params) as unknown as T[];
         },
         get<T>(sql: string, ...params: Array<string | number | null>): T | undefined {
-            return db.db.prepare(sql).get(...params) as unknown as T | undefined;
+            return db.prepare(sql).get(...params) as unknown as T | undefined;
         }
     };
 }
@@ -84,6 +84,33 @@ export function seriesDirectory(ctx: StoreContext, entryId: number, row?: EntryR
     }
     const target = chapterPaths(settings.dataDirectory, entry.source_label, entry.title, 'Chapter 0', settings.directoryLayout, undefined, guard).cbzFile;
     return path.dirname(target);
+}
+
+export function createChapterDiskChecker(
+    ctx: StoreContext,
+    sourceLabel: string,
+    mangaTitle: string,
+    entry?: { id: number; directory: string | null }
+): (chapterTitle: string) => boolean {
+    const override = entry?.directory ? path.join(ctx.queueSettings.dataDirectory, ...entry.directory.split('/')) : undefined;
+    const guard = ownershipGuard(ctx.q, ctx.queueSettings.dataDirectory, entry?.id);
+    const sample = chapterPaths(ctx.queueSettings.dataDirectory, sourceLabel, mangaTitle, 'Chapter 0', ctx.queueSettings.directoryLayout, override, guard);
+    const seriesDir = path.dirname(sample.cbzFile);
+    if (!fs.existsSync(seriesDir)) {
+        return () => false;
+    }
+    const existing = new Set(listChapterEntries(seriesDir));
+    if (existing.size === 0) {
+        return () => false;
+    }
+    const format = ctx.queueSettings.chapterFormat;
+    return (chapterTitle: string): boolean => {
+        const paths = chapterPaths(ctx.queueSettings.dataDirectory, sourceLabel, mangaTitle, chapterTitle, ctx.queueSettings.directoryLayout, seriesDir);
+        if (format === 'cbz') {
+            return existing.has(path.basename(paths.cbzFile));
+        }
+        return existing.has(path.basename(paths.directory)) || existing.has(path.basename(paths.cbzFile));
+    };
 }
 
 /** Whether a chapter file already exists on disk in the configured layout -

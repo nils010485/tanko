@@ -6,10 +6,21 @@
 import type { ActivityLogDto, LogCategory, LogLevel } from '@tanko/shared';
 import { addColumn, type Database } from '../db.js';
 
-/** Rows kept in the table; older entries are pruned on insert. */
 const RETENTION_ROWS = 1000;
+const PRUNE_EVERY_INSERTS = 50;
 /** Default page size for GET /api/activity. */
 export const ACTIVITY_PAGE_SIZE = 100;
+
+function safeParseParams<T>(raw: string | null): T | undefined {
+    if (!raw) {
+        return undefined;
+    }
+    try {
+        return JSON.parse(raw) as T;
+    } catch {
+        return undefined;
+    }
+}
 
 interface LogRow {
     id: number;
@@ -39,6 +50,7 @@ export class ActivityService {
                 message TEXT NOT NULL,
                 at      TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_activity_log_at ON activity_log(at);
         `);
         // structured events: rows written before v2 keep NULL everywhere and
         // read back as legacy 'system' entries with their raw message
@@ -61,7 +73,7 @@ export class ActivityService {
         entryId?: number;
         sourceId?: string;
     }): number {
-        const result = this.db.db
+        const result = this.db
             .prepare('INSERT INTO activity_log (level, message, at, category, code, params, entry_id, source_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
             .run(
                 event.level,
@@ -74,13 +86,15 @@ export class ActivityService {
                 event.sourceId ?? null
             );
         const id = Number(result.lastInsertRowid);
-        this.db.db.prepare('DELETE FROM activity_log WHERE id <= (SELECT MAX(id) FROM activity_log) - ?').run(RETENTION_ROWS);
+        if (id > RETENTION_ROWS && id % PRUNE_EVERY_INSERTS === 0) {
+            this.db.prepare('DELETE FROM activity_log WHERE id <= ?').run(id - RETENTION_ROWS);
+        }
         return id;
     }
 
     /** Newest entries first; rows without a category (pre-v2) read as 'system'. */
     list(limit = ACTIVITY_PAGE_SIZE, offset = 0): ActivityLogDto[] {
-        const rows = this.db.db
+        const rows = this.db
             .prepare('SELECT id, level, message, at, category, code, params, entry_id, source_id FROM activity_log ORDER BY id DESC LIMIT ? OFFSET ?')
             .all(limit, offset) as unknown as LogRow[];
         return rows.map(row => ({
@@ -90,7 +104,7 @@ export class ActivityService {
             at: row.at,
             category: (row.category as LogCategory | null) ?? 'system',
             code: row.code ?? undefined,
-            params: row.params ? (JSON.parse(row.params) as Record<string, string | number>) : undefined,
+            params: safeParseParams<Record<string, string | number>>(row.params),
             entryId: row.entry_id ?? undefined,
             sourceId: row.source_id ?? undefined
         }));
@@ -99,7 +113,7 @@ export class ActivityService {
     /** Attention-worthy rows (warn or error) newer than `since` (ISO) -
      *  drives the dashboard's unread badge. */
     errorCountSince(since: string): number {
-        const row = this.db.db.prepare("SELECT COUNT(*) AS n FROM activity_log WHERE level IN ('warn', 'error') AND at > ?").get(since) as unknown as {
+        const row = this.db.prepare("SELECT COUNT(*) AS n FROM activity_log WHERE level IN ('warn', 'error') AND at > ?").get(since) as unknown as {
             n: number;
         };
         return row.n;
@@ -108,9 +122,9 @@ export class ActivityService {
     /** Sum of the new-chapter counts of check.newChapters rows newer than
      *  `since` (ISO timestamp) - bounded by the table retention. */
     newChaptersSince(since: string): number {
-        const rows = this.db.db.prepare("SELECT params FROM activity_log WHERE code = 'check.newChapters' AND at > ?").all(since) as unknown as Array<{
+        const rows = this.db.prepare("SELECT params FROM activity_log WHERE code = 'check.newChapters' AND at > ?").all(since) as unknown as Array<{
             params: string | null;
         }>;
-        return rows.reduce((sum, row) => sum + ((row.params ? (JSON.parse(row.params) as Record<string, number>).count : 0) ?? 0), 0);
+        return rows.reduce((sum, row) => sum + (safeParseParams<Record<string, number>>(row.params)?.count ?? 0), 0);
     }
 }

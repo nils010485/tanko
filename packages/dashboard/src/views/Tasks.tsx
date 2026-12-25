@@ -4,7 +4,7 @@
  * internal source cache, failed-source rematch and the better-source scan.
  */
 import type { LibraryEntryDto, ScheduleSettingsDto, ScheduleStatusDto } from '@tanko/shared';
-import { type ReactNode, useCallback, useEffect, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { ConfirmDialog } from '../components/confirm.js';
 import { IconBell, IconDownload, IconRefresh, IconSliders, IconTrash } from '../components/icons.js';
 import { useToast } from '../components/toast.js';
@@ -62,13 +62,24 @@ export default function Tasks({ schedule, library }: { schedule: ScheduleStatusD
     const [threshold, setThreshold] = useState(5);
     const [showEligible, setShowEligible] = useState(false);
     const [confirmScan, setConfirmScan] = useState(false);
-    const eligible = library.filter(entry => !entry.hidden && !entry.migrationSuggestion && entry.chapterCount <= threshold);
-    const failingCount = library.filter(entry => !entry.hidden && (entry.checkFailures ?? 0) > 0).length;
-    // everything not on disk across the library ('new' + 'missing' + 'failed'),
-    // mirroring the per-series "Download missing" action
-    const pendingCount = library
-        .filter(entry => !entry.hidden)
-        .reduce((sum, entry) => sum + entry.newCount + (entry.missingCount ?? 0) + (entry.failedCount ?? 0), 0);
+    const { eligible, failingCount, pendingCount } = useMemo(() => {
+        const eligibleList: LibraryEntryDto[] = [];
+        let failing = 0;
+        let pending = 0;
+        for (const entry of library) {
+            if (entry.hidden) {
+                continue;
+            }
+            if (!entry.migrationSuggestion && entry.chapterCount <= threshold) {
+                eligibleList.push(entry);
+            }
+            if ((entry.checkFailures ?? 0) > 0) {
+                failing++;
+            }
+            pending += entry.newCount + (entry.missingCount ?? 0) + (entry.failedCount ?? 0);
+        }
+        return { eligible: eligibleList, failingCount: failing, pendingCount: pending };
+    }, [library, threshold]);
     const loadSchedule = useCallback(async () => {
         try {
             const data = await api.schedule();
@@ -83,11 +94,23 @@ export default function Tasks({ schedule, library }: { schedule: ScheduleStatusD
         void loadSchedule();
     }, [loadSchedule]);
 
-    // cover cache status: polled every few seconds while the view is open
+    useEffect(() => {
+        let alive = true;
+        api.coversStatus()
+            .then(status => {
+                if (alive) setCovers(status);
+            })
+            .catch(() => undefined);
+        return () => {
+            alive = false;
+        };
+    }, []);
+
     usePoll(
         async () => setCovers(await api.coversStatus()),
         3000,
-        message => toast.error(message)
+        message => toast.error(message),
+        covers?.running === true
     );
 
     const save = async (patch: SchedulePatch) => {
@@ -108,6 +131,7 @@ export default function Tasks({ schedule, library }: { schedule: ScheduleStatusD
         try {
             const result = await api.regenCovers();
             toast.info(result.started ? t('schedule.coversRegenStarted') : t('schedule.coversAlreadyRunning'));
+            setCovers(await api.coversStatus());
         } catch (error) {
             toast.error((error as Error).message);
         } finally {

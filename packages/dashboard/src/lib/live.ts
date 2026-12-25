@@ -3,12 +3,27 @@
  * Keeps library / schedule / queue status / logs in sync with the server.
  */
 
-import type { ActivityLogDto, LibraryEntryDto, QueueStatusDto, ScheduleStatusDto, WsEvent } from '@tanko/shared';
+import type { ActivityLogDto, DownloadJobDto, LibraryEntryDto, QueueStatusDto, ScheduleStatusDto, WsEvent } from '@tanko/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, getBootToken, resetBootToken } from './api.js';
+import { api, getBootToken, invalidateSourcesCache, resetBootToken } from './api.js';
+import { safeStorage } from './storage.js';
 
 /** One Activity tab line - structured event (WS `log` + REST history). */
 export type LogLine = ActivityLogDto;
+
+export type JobWsEvent = { type: 'job.updated'; job: DownloadJobDto } | { type: 'job.removed'; jobId: number };
+
+const jobEventListeners = new Set<(event: JobWsEvent) => void>();
+
+export function subscribeJobEvents(listener: (event: JobWsEvent) => void): () => void {
+    jobEventListeners.add(listener);
+    return () => {
+        jobEventListeners.delete(listener);
+    };
+}
+
+const SEEN_LOG_IDS_MAX = 1000;
+const ACTIVITY_SEEN_KEY = 'tanko.activitySeenAt';
 
 interface LiveState {
     connected: boolean;
@@ -23,8 +38,6 @@ interface LiveState {
     unreadErrors: number;
     /** Bumped on every WS sources.updated - Discover refetches source health when it changes. */
     sourcesVersion: number;
-    /** Bumped on every WS job.updated / job.removed - Downloads refetches its page when it changes. */
-    downloadsVersion: number;
     markActivitySeen: () => void;
     refreshLibrary: () => Promise<void>;
 }
@@ -40,6 +53,17 @@ function upsert<T extends { id: number }>(list: T[], item: T, prepend = false): 
     return next;
 }
 
+function rememberLogId(set: Set<number>, id: number): void {
+    set.add(id);
+    while (set.size > SEEN_LOG_IDS_MAX) {
+        const oldest = set.values().next().value;
+        if (oldest === undefined) {
+            break;
+        }
+        set.delete(oldest);
+    }
+}
+
 export function useLiveState(activityVisible = false): LiveState {
     const [connected, setConnected] = useState(false);
     const [library, setLibrary] = useState<LibraryEntryDto[]>([]);
@@ -50,11 +74,10 @@ export function useLiveState(activityVisible = false): LiveState {
     const [logs, setLogs] = useState<LogLine[]>([]);
     const [sourcesVersion, setSourcesVersion] = useState(0);
     const [unreadErrors, setUnreadErrors] = useState(0);
-    /** Bumped on every WS job transition - drives the Downloads view's refresh. */
-    const [downloadsVersion, setDownloadsVersion] = useState(0);
     const logSeq = useRef(0);
     /** Row ids already known (REST load or previous frames) - WS replay dedupe. */
     const seenLogIds = useRef<Set<number>>(new Set());
+    const seenAtRef = useRef<string | null>(safeStorage.get(ACTIVITY_SEEN_KEY));
     /** While the Activity tab is open, incoming errors are seen immediately. */
     const activityVisibleRef = useRef(activityVisible);
     activityVisibleRef.current = activityVisible;
@@ -91,14 +114,20 @@ export function useLiveState(activityVisible = false): LiveState {
         try {
             // persisted history (newest first) - replayed WS frames dedupe against these ids
             const fresh = await api.activity().then(result => result.logs);
-            seenLogIds.current = new Set(fresh.map(log => log.id));
+            const nextSeen = new Set<number>();
+            for (const log of fresh) {
+                rememberLogId(nextSeen, log.id);
+            }
+            seenLogIds.current = nextSeen;
             setLogs(fresh);
         } catch {
             /* ignore */
         }
     }, []);
+
     const refreshUnread = useCallback(async () => {
-        const seenAt = localStorage.getItem('tanko.activitySeenAt');
+        const seenAt = safeStorage.get(ACTIVITY_SEEN_KEY);
+        seenAtRef.current = seenAt;
         if (!seenAt) {
             return;
         }
@@ -109,23 +138,29 @@ export function useLiveState(activityVisible = false): LiveState {
             /* ignore */
         }
     }, []);
+
     const markActivitySeen = useCallback(() => {
-        localStorage.setItem('tanko.activitySeenAt', new Date().toISOString());
+        const now = new Date().toISOString();
+        seenAtRef.current = now;
+        safeStorage.set(ACTIVITY_SEEN_KEY, now);
         setUnreadErrors(0);
     }, []);
+
     useEffect(() => {
         if (activityVisible) {
             markActivitySeen();
         }
     }, [activityVisible, markActivitySeen]);
+
     useEffect(() => {
-        refreshLibrary();
-        refreshSchedule();
-        refreshQueueStatus();
-        refreshActivity();
-        refreshUnread();
+        void refreshLibrary();
+        void refreshSchedule();
+        void refreshQueueStatus();
+        void refreshActivity();
+        void refreshUnread();
 
         let disposed = false;
+        let hasOpenedOnce = false;
         let retry: ReturnType<typeof setTimeout> | undefined;
         let socket: WebSocket | null = null;
 
@@ -142,15 +177,25 @@ export function useLiveState(activityVisible = false): LiveState {
             const ws = new WebSocket(`${protocol}://${window.location.host}/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`);
             socket = ws;
             ws.onopen = () => {
+                if (disposed) {
+                    ws.close();
+                    return;
+                }
                 setConnected(true);
-                // missed events while disconnected (queue cleared, jobs finished…) - resync
-                refreshLibrary();
-                refreshSchedule();
-                refreshQueueStatus();
-                refreshActivity();
-                refreshUnread();
+                if (hasOpenedOnce) {
+                    void refreshLibrary();
+                    void refreshSchedule();
+                    void refreshQueueStatus();
+                    void refreshActivity();
+                    void refreshUnread();
+                } else {
+                    hasOpenedOnce = true;
+                }
             };
-            socket.onclose = (event: CloseEvent) => {
+            ws.onclose = (event: CloseEvent) => {
+                if (disposed) {
+                    return;
+                }
                 setConnected(false);
                 if (event.code === 1008) {
                     // stale token (server restarted): refetch before retrying
@@ -158,8 +203,15 @@ export function useLiveState(activityVisible = false): LiveState {
                 }
                 retry = setTimeout(connect, 2500);
             };
-            ws.onerror = () => ws.close();
-            socket.onmessage = event => {
+            ws.onerror = () => {
+                if (!disposed) {
+                    ws.close();
+                }
+            };
+            ws.onmessage = event => {
+                if (disposed) {
+                    return;
+                }
                 try {
                     const message = JSON.parse(event.data) as WsEvent;
                     switch (message.type) {
@@ -185,30 +237,33 @@ export function useLiveState(activityVisible = false): LiveState {
                             setSchedule(message.status);
                             break;
                         case 'sources.updated':
+                            invalidateSourcesCache();
                             setSourcesVersion(version => version + 1);
                             break;
                         case 'job.updated':
                         case 'job.removed':
-                            setDownloadsVersion(version => version + 1);
+                            for (const listener of jobEventListeners) {
+                                listener(message);
+                            }
                             break;
-                        case 'log':
+                        case 'log': {
                             // replayed frames (reconnect) carry ids the REST load already
                             // returned - skipping them keeps the unread counter honest
                             if (message.id !== undefined && seenLogIds.current.has(message.id)) {
                                 break;
                             }
                             if (message.id !== undefined) {
-                                seenLogIds.current.add(message.id);
+                                rememberLogId(seenLogIds.current, message.id);
                             }
-                            if (message.level === 'warn' || message.level === 'error') {
-                                if (!activityVisibleRef.current) {
-                                    setUnreadErrors(current => current + 1);
-                                }
+                            const isAfterSeen = !seenAtRef.current || !message.at || message.at > seenAtRef.current;
+                            if ((message.level === 'warn' || message.level === 'error') && isAfterSeen && !activityVisibleRef.current) {
+                                setUnreadErrors(current => current + 1);
                             }
                             setLogs(current =>
                                 [{ ...message, id: message.id ?? --logSeq.current, category: message.category ?? 'system' }, ...current].slice(0, 300)
                             );
                             break;
+                        }
                     }
                 } catch {
                     /* non-JSON frame */
@@ -216,11 +271,18 @@ export function useLiveState(activityVisible = false): LiveState {
             };
         };
 
-        connect();
+        void connect();
         return () => {
             disposed = true;
             clearTimeout(retry);
-            socket?.close();
+            if (socket) {
+                socket.onopen = null;
+                socket.onclose = null;
+                socket.onerror = null;
+                socket.onmessage = null;
+                socket.close();
+                socket = null;
+            }
         };
     }, [refreshLibrary, refreshSchedule, refreshQueueStatus, refreshActivity, refreshUnread]);
 
@@ -234,7 +296,6 @@ export function useLiveState(activityVisible = false): LiveState {
         logs,
         unreadErrors,
         sourcesVersion,
-        downloadsVersion,
         markActivitySeen,
         refreshLibrary
     };

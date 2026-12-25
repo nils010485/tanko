@@ -82,41 +82,38 @@ export async function syncConnectors(options: { dataDirectory: string; db: Datab
     running = true;
     const clone = options.clone ?? cloneUpstream;
     const vendorDir = path.join(options.dataDirectory, 'vendor');
+    const stagingDir = `${vendorDir}.new`;
     const backupDir = `${vendorDir}.bak`;
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tanko-connectors-'));
+    const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tanko-connectors-'));
     try {
         const previousCount = countConnectors(path.join(vendorDir, 'connectors')) || countConnectors(path.join(getVendorDirectory(), 'connectors'));
         const commit = await clone(tempDir);
         validateTree(path.join(tempDir, UPSTREAM_PATH, 'connectors'), path.join(tempDir, UPSTREAM_PATH, 'engine'));
 
-        // Back up the previous synced copy (if any) so we can roll back on failure.
-        if (fs.existsSync(backupDir)) {
-            fs.rmSync(backupDir, { recursive: true, force: true });
+        await fs.promises.rm(stagingDir, { recursive: true, force: true });
+        await fs.promises.cp(path.join(tempDir, UPSTREAM_PATH, 'connectors'), path.join(stagingDir, 'connectors'), { recursive: true });
+        await fs.promises.cp(path.join(tempDir, UPSTREAM_PATH, 'engine'), path.join(stagingDir, 'engine'), { recursive: true });
+        for (const file of CONNECTOR_OVERRIDES) {
+            await fs.promises.copyFile(path.join(VENDOR_PATH, 'connectors', file), path.join(stagingDir, 'connectors', file));
         }
+        validateTree(path.join(stagingDir, 'connectors'), path.join(stagingDir, 'engine'));
+        writeConnectorsManifest(path.join(stagingDir, 'connectors'), commit);
+
+        await fs.promises.rm(backupDir, { recursive: true, force: true });
         const hadPrevious = fs.existsSync(vendorDir);
         if (hadPrevious) {
-            fs.renameSync(vendorDir, backupDir);
+            await fs.promises.rename(vendorDir, backupDir);
         }
         try {
-            fs.cpSync(path.join(tempDir, UPSTREAM_PATH, 'connectors'), path.join(vendorDir, 'connectors'), { recursive: true });
-            fs.cpSync(path.join(tempDir, UPSTREAM_PATH, 'engine'), path.join(vendorDir, 'engine'), { recursive: true });
-            // re-apply our patched connectors over the synced tree - a missing
-            // bundled override is a packaging error that must abort the sync
-            // (rolled back below), never silently re-ship the broken upstream
-            for (const file of CONNECTOR_OVERRIDES) {
-                fs.copyFileSync(path.join(VENDOR_PATH, 'connectors', file), path.join(vendorDir, 'connectors', file));
-            }
-            validateTree(path.join(vendorDir, 'connectors'), path.join(vendorDir, 'engine'));
-            writeConnectorsManifest(path.join(vendorDir, 'connectors'), commit);
+            await fs.promises.rename(stagingDir, vendorDir);
         } catch (error) {
-            fs.rmSync(vendorDir, { recursive: true, force: true });
-            if (hadPrevious) {
-                fs.renameSync(backupDir, vendorDir);
+            if (hadPrevious && fs.existsSync(backupDir)) {
+                await fs.promises.rename(backupDir, vendorDir).catch(() => undefined);
             }
             throw error;
         }
         if (hadPrevious) {
-            fs.rmSync(backupDir, { recursive: true, force: true });
+            await fs.promises.rm(backupDir, { recursive: true, force: true }).catch(() => undefined);
         }
 
         const info: ConnectorsUpdateInfo = {
@@ -129,7 +126,8 @@ export async function syncConnectors(options: { dataDirectory: string; db: Datab
         return info;
     } finally {
         running = false;
-        fs.rmSync(tempDir, { recursive: true, force: true });
+        await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+        await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
 }
 

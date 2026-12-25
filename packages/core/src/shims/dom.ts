@@ -11,13 +11,16 @@ export function parseDocument(html: string): Document {
     return document;
 }
 
-/**
- * Apply every linkedom compatibility patch to a freshly parsed document
- * (cheap and idempotent - safe to call on every parse point).
- */
+const patchedPrototypes = new WeakSet<object>();
+
 export function patchLinkedomDocument(document: Document): void {
-    patchAnchorPathname(document);
-    patchAnchorText(document);
+    const prototype = (document.createElement?.('a') ?? document.querySelector?.('a'))?.constructor?.prototype as object | undefined;
+    if (!prototype || patchedPrototypes.has(prototype)) {
+        return;
+    }
+    patchedPrototypes.add(prototype);
+    patchAnchorPathname(prototype);
+    patchAnchorText(prototype);
 }
 
 /**
@@ -26,8 +29,8 @@ export function patchLinkedomDocument(document: Document): void {
  * manga/chapter ids, so without this patch every MadTheme-family source
  * silently yields `id: undefined` and crashes later at chapter listing.
  */
-function patchAnchorPathname(document: Document): void {
-    defineAnchorProperty(document, 'pathname', {
+function patchAnchorPathname(prototype: object): void {
+    defineAnchorProperty(prototype, 'pathname', {
         get(this: { getAttribute(name: string): string | null }) {
             const href = this.getAttribute('href') ?? '';
             if (!href) {
@@ -48,8 +51,8 @@ function patchAnchorPathname(document: Document): void {
  * (WordPressMadara family, MangaKatana, ...) and crash with
  * "Cannot read properties of undefined (reading 'replace')" without it.
  */
-function patchAnchorText(document: Document): void {
-    defineAnchorProperty(document, 'text', {
+function patchAnchorText(prototype: object): void {
+    defineAnchorProperty(prototype, 'text', {
         get(this: { textContent: string | null }) {
             return this.textContent ?? '';
         },
@@ -59,10 +62,8 @@ function patchAnchorText(document: Document): void {
     });
 }
 
-/** Define a missing anchor property on the document's anchor prototype (no-op when implemented). */
-function defineAnchorProperty(document: Document, name: string, descriptor: PropertyDescriptor): void {
-    const prototype = document.querySelector('a')?.constructor?.prototype as object | undefined;
-    if (!prototype || name in prototype) {
+function defineAnchorProperty(prototype: object, name: string, descriptor: PropertyDescriptor): void {
+    if (name in prototype) {
         return;
     }
     Object.defineProperty(prototype, name, { ...descriptor, configurable: true });

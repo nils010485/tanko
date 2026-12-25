@@ -22,13 +22,18 @@ export class ByteBudgetCache<T> {
     }
 
     set(key: string, value: T): void {
+        const cost = this.costOf(value);
+        if (!Number.isFinite(cost) || cost < 0 || cost > this.maxBytes) {
+            this.delete(key);
+            return;
+        }
         const previous = this.map.get(key);
         if (previous !== undefined) {
             this.bytes -= this.costOf(previous);
             this.map.delete(key);
         }
         this.map.set(key, value);
-        this.bytes += this.costOf(value);
+        this.bytes += cost;
         while (this.bytes > this.maxBytes && this.map.size > 0) {
             const oldest = this.map.keys().next().value;
             if (oldest === undefined) {
@@ -39,6 +44,15 @@ export class ByteBudgetCache<T> {
                 this.bytes -= this.costOf(oldestValue);
             }
             this.map.delete(oldest);
+        }
+    }
+
+    prune(predicate: (value: T, key: string) => boolean): void {
+        for (const [key, value] of [...this.map.entries()]) {
+            if (predicate(value, key)) {
+                this.bytes -= this.costOf(value);
+                this.map.delete(key);
+            }
         }
     }
 

@@ -47,7 +47,7 @@ export function normalizeLanguage(value: string): string | undefined {
     if (LANGUAGE_ALIASES[lower]) {
         return LANGUAGE_ALIASES[lower];
     }
-    const match = lower.match(/^[a-z]{2}(?:-[a-z]{2})?$/);
+    const match = lower.match(/^[a-z]{2}(?:-[a-z0-9]{2,4})*$/);
     if (!match) {
         return undefined;
     }

@@ -29,12 +29,12 @@ export function useHashRoute<T extends string>(fallback: T, valid: readonly T[])
     const route = useHashValue(read);
 
     // navigating to the current tab also drops any sub-route (#/library/42 → #/library)
-    const navigate = (tab: T) => {
+    const navigate = useCallback((tab: T) => {
         if (window.location.hash === `#/${tab}`) {
             return;
         }
         window.location.hash = `/${tab}`;
-    };
+    }, []);
 
     return [route, navigate];
 }
@@ -47,9 +47,9 @@ export function useHashSeriesId(): [number | null, (id: number | null) => void] 
     }, []);
     const seriesId = useHashValue(read);
 
-    const navigateSeries = (id: number | null) => {
+    const navigateSeries = useCallback((id: number | null) => {
         window.location.hash = id === null ? '/library' : `/library/${id}`;
-    };
+    }, []);
 
     return [seriesId, navigateSeries];
 }

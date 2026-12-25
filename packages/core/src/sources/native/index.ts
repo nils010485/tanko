@@ -8,7 +8,7 @@ import { AzoraFlyConnector } from './azorofly.js';
 import { BilibiliManhuaConnector } from './bilibili.js';
 import { BlackArmyConnector } from './blackarmy.js';
 import { CoffeeMangaConnector } from './coffeemanga.js';
-import { comick as comickConnector } from './comick.js';
+import { ComickConnector } from './comick.js';
 import { ComizyConnector } from './comizy.js';
 import { config } from './config.js';
 import { DrakeScansConnector } from './drakescans.js';
@@ -182,7 +182,7 @@ export function createNativeConnectors(): SourceAdapter[] {
         new MangaToonConnector(
             config('mangatoon-vi', { id: 'mangatoon-vi', label: 'MangaToon (Vietnamese)', language: 'vi' as const, tags: ['manga', 'vietnamese'] })
         ),
-        comickConnector,
+        new ComickConnector(),
         new ComizyConnector(),
         new HentaiHandConnector(),
         new TappytoonConnector(),

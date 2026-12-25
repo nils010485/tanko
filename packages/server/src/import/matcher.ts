@@ -7,10 +7,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { SourceRegistry } from '@tanko/core';
 import { sourceUsable } from '../languages.js';
+import { withTimeout } from '../util/timeout.js';
 import type { ImportOptions, MatchCandidate, SeriesRow, SourceInfo } from './service.js';
 import { confidenceFor, stripTags, titleSimilarity } from './similarity.js';
 
 const MATCH_CONCURRENCY = 4;
+const MATCH_SEARCH_TIMEOUT_MS = 20_000;
 
 /** Cap on sources queried per series (exact match stops earlier); explicit sourceIds bypass it. */
 const MAX_MATCH_SOURCES = 12;
@@ -48,7 +50,16 @@ export async function matchAll(ctx: MatcherContext, jobId: number, options: Impo
     // healthy sources first, native before legacy (fast endpoints), then
     // multi-lingual catalogs (MangaDex…) before single-language legacy ones
     const multilingual = (source: SourceInfo) => source.tags.some(tag => tag.toLowerCase() === 'multi-lingual');
-    const healthRank = (source: SourceInfo) => (source.health === 'ok' ? -1 : 1);
+    function healthRank(source: SourceInfo): number {
+        switch (source.health) {
+            case 'ok':
+                return -1;
+            case 'error':
+                return 2;
+            default:
+                return 0;
+        }
+    }
     const kindRank = (source: SourceInfo) => (source.kind === 'native' ? -1 : 1);
     sources.sort(
         (a, b) =>
@@ -119,12 +130,12 @@ async function matchSeries(ctx: MatcherContext, jobId: number, series: SeriesRow
             }
             const results: Array<{ id: string; title: string }> = [];
             for (const query of queries) {
-                results.push(...(await adapter.searchMangas(query)));
+                results.push(...(await withTimeout(adapter.searchMangas(query), MATCH_SEARCH_TIMEOUT_MS, `import search(${source.id})`)));
                 if (results.length > 0) {
                     break; // a looser query is only a fallback
                 }
             }
-            for (const manga of results.slice(0, 10)) {
+            for (const manga of results) {
                 const score = titleSimilarity(series.name, manga.title);
                 const candidate: MatchCandidate = {
                     sourceId: source.id,

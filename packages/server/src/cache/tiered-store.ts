@@ -1,18 +1,21 @@
-/**
- * Two-tier cache store: an in-memory LRU of already-parsed values in front of
- * the SQLite store, so a large catalog blob is parsed once instead of once per
- * read.
- */
 import { ByteBudgetCache } from '../util/image-cache.js';
 import type { CacheStore } from './cache.js';
 import type { CacheEntry, SqliteCacheStore } from './sqlite-store.js';
 
-const MEMORY_BUDGET_BYTES = 64 * 1024 * 1024;
+const MEMORY_BUDGET_BYTES = 16 * 1024 * 1024;
+const L1_PURGE_INTERVAL_MS = 5 * 60 * 1000;
 
 export class TieredCacheStore implements CacheStore {
     private readonly memory = new ByteBudgetCache<CacheEntry>(MEMORY_BUDGET_BYTES, entry => entry.bytes);
+    private readonly purgeTimer: ReturnType<typeof setInterval>;
 
-    constructor(private readonly inner: SqliteCacheStore) {}
+    constructor(private readonly inner: SqliteCacheStore) {
+        this.purgeTimer = setInterval(() => {
+            const now = Date.now();
+            this.memory.prune(entry => entry.expiresAt <= now);
+        }, L1_PURGE_INTERVAL_MS);
+        this.purgeTimer.unref();
+    }
 
     async get<T = unknown>(key: string): Promise<T | undefined> {
         const cached = this.memory.get(key);
@@ -48,6 +51,8 @@ export class TieredCacheStore implements CacheStore {
     }
 
     dispose(): void {
+        clearInterval(this.purgeTimer);
+        this.memory.clear();
         this.inner.dispose();
     }
 }

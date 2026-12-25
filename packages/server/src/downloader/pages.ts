@@ -110,40 +110,68 @@ export function describeNonImagePage(page: { mime: string; data: Uint8Array }): 
     return `non-image page (${details})${title ? `: ${title}` : ''}`;
 }
 
-export async function fetchPageWithRetries(url: string, source: SourceAdapter, gate: DomainGate): Promise<{ mime: string; data: Uint8Array }> {
+export async function fetchPageWithRetries(
+    url: string,
+    source: SourceAdapter,
+    gate: DomainGate,
+    signal?: AbortSignal
+): Promise<{ mime: string; data: Uint8Array }> {
     let lastError: unknown;
     for (let attempt = 0; attempt < PAGE_ATTEMPTS; attempt++) {
+        if (signal?.aborted) {
+            throw new Error('cancelled');
+        }
         try {
-            await gate.pass(url);
-            const page = await fetchPage(url, source);
-            // a "successfully" fetched page that is not an image (HTML error
-            // page, cloudflare challenge, JSON error) must not end up in the
-            // chapter: treat it as a failure so the retry/backoff kicks in
-            if (!page.mime.toLowerCase().startsWith('image/')) {
+            await gate.pass(url, signal);
+            const page = await fetchPage(url, source, MAX_PAGE_BYTES, signal);
+            const sniffed = detectMime(page.data, '');
+            if (page.data.length === 0 || !sniffed.startsWith('image/')) {
                 throw new Error(describeNonImagePage(page));
             }
-            return page;
+            return { mime: sniffed, data: page.data };
         } catch (error) {
+            if ((error as Error)?.message === 'cancelled' || signal?.aborted) {
+                throw new Error('cancelled');
+            }
             lastError = error;
             if (attempt < PAGE_ATTEMPTS - 1) {
-                await new Promise(resolve => setTimeout(resolve, 2000 * (attempt + 1)));
+                await new Promise<void>((resolve, reject) => {
+                    const timer = setTimeout(
+                        () => {
+                            signal?.removeEventListener('abort', onAbort);
+                            resolve();
+                        },
+                        2000 * (attempt + 1)
+                    );
+                    const onAbort = () => {
+                        clearTimeout(timer);
+                        reject(new Error('cancelled'));
+                    };
+                    signal?.addEventListener('abort', onAbort, { once: true });
+                });
             }
         }
     }
     throw new Error(`Failed to download page "${describePageUrl(url)}": ${String((lastError as Error)?.message || lastError)}`);
 }
 
-export async function fetchPage(url: string, source: SourceAdapter, maxBytes = MAX_PAGE_BYTES): Promise<{ mime: string; data: Uint8Array }> {
+export async function fetchPage(
+    url: string,
+    source: SourceAdapter,
+    maxBytes = MAX_PAGE_BYTES,
+    cancelSignal?: AbortSignal
+): Promise<{ mime: string; data: Uint8Array }> {
     source = unwrapSource(source);
     let response: Response;
+    const combine = (timeoutSignal: AbortSignal) => (cancelSignal ? AbortSignal.any([cancelSignal, timeoutSignal]) : timeoutSignal);
     if (url.startsWith('connector://')) {
         // routed to the owning connector by the global fetch wrapper
-        response = await withTimeout(signal => fetch(url, { signal }), PAGE_FETCH_TIMEOUT_MS, `connector page ${describePageUrl(url)}`);
+        response = await withTimeout(signal => fetch(url, { signal: combine(signal) }), PAGE_FETCH_TIMEOUT_MS, `connector page ${describePageUrl(url)}`);
     } else if (source instanceof LegacySourceAdapter) {
         // apply legacy x-* header transformations + cookie jar via the legacy engine bridge
         const engine = (globalThis as unknown as { Engine: EngineGlobal }).Engine;
         response = await withTimeout(
-            signal => engine.Request.fetch(new Request(url, { ...source.connector.requestOptions, signal })),
+            signal => engine.Request.fetch(new Request(url, { ...source.connector.requestOptions, signal: combine(signal) })),
             PAGE_FETCH_TIMEOUT_MS,
             `legacy page ${describePageUrl(url)}`
         );
@@ -180,16 +208,17 @@ export async function fetchPage(url: string, source: SourceAdapter, maxBytes = M
                         Referer: referer
                     },
                     redirect: 'follow',
-                    signal: AbortSignal.any([signal, AbortSignal.timeout(PAGE_FETCH_TIMEOUT_MS)])
+                    signal: combine(AbortSignal.any([signal, AbortSignal.timeout(PAGE_FETCH_TIMEOUT_MS)]))
                 }),
             PAGE_FETCH_TIMEOUT_MS,
             `page ${describePageUrl(url)}`
         );
     }
     if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         throw new Error(`HTTP ${response.status}`);
     }
-    const data = new Uint8Array(await readBodyCapped(response, maxBytes));
-    const mime = detectMime(data, response.headers.get('content-type') || 'image/');
+    const data = await readBodyCapped(response, maxBytes);
+    const mime = detectMime(data, response.headers.get('content-type') || 'application/octet-stream');
     return { mime, data };
 }

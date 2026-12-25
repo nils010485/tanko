@@ -43,15 +43,24 @@ export class KuMangaConnector implements SourceAdapter {
                 },
                 signal: AbortSignal.timeout(30_000)
             });
-            for (const cookie of response.headers.getSetCookie?.() || []) {
-                const [pair] = cookie.split(';');
-                const eq = pair.indexOf('=');
-                if (eq > 0) {
-                    this.jar.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
+            if (sameOrigin) {
+                for (const cookie of response.headers.getSetCookie?.() || []) {
+                    const [pair] = cookie.split(';');
+                    const eq = pair.indexOf('=');
+                    if (eq > 0) {
+                        const name = pair.slice(0, eq).trim();
+                        const value = pair.slice(eq + 1).trim();
+                        if (!value) {
+                            this.jar.delete(name);
+                        } else if (this.jar.size < 64 || this.jar.has(name)) {
+                            this.jar.set(name, value);
+                        }
+                    }
                 }
             }
             const location = response.headers.get('location');
             if (response.status >= 300 && response.status < 400 && location) {
+                await response.body?.cancel().catch(() => undefined);
                 current = absoluteUrl(location, `${this.base}/`) || current;
                 continue;
             }
@@ -112,9 +121,10 @@ export class KuMangaConnector implements SourceAdapter {
     }
 
     async getChapters(manga: MangaInfo): Promise<ChapterInfo[]> {
-        const html = await this._getText(`${this.base}/${manga.id}`);
+        const html = await this._getText(pinToOrigin(`${this.base}/${manga.id}`, this.base, { id: this.id }));
         const document = parseDocument(html);
         const chapters: ChapterInfo[] = [];
+        const seen = new Set<string>();
         for (const anchor of [...document.querySelectorAll('a.media-chapter__link, a[href*="/capitulo/"]')]) {
             const href = absoluteUrl(anchor.getAttribute('href'), `${this.base}/`);
             const match = href?.match(/\/manga\/(\d+)\/capitulo\/(\d+)/);
@@ -122,7 +132,8 @@ export class KuMangaConnector implements SourceAdapter {
                 continue;
             }
             const number = KuMangaConnector._chapterNumber(href);
-            if (number > 0 && !chapters.some(chapter => chapter.id === href)) {
+            if (number > 0 && !seen.has(href)) {
+                seen.add(href);
                 chapters.push({ id: href, title: `Capítulo ${number}`, url: href, language: 'es' });
             }
         }

@@ -22,14 +22,29 @@ const storage = new AsyncLocalStorage<AbortController>();
 export function withAbortScope<T>(fn: (scope: AbortController) => T): T {
     const outer = storage.getStore();
     const controller = new AbortController();
+    let detach: (() => void) | undefined;
     if (outer) {
         if (outer.signal.aborted) {
             controller.abort(outer.signal.reason);
         } else {
-            outer.signal.addEventListener('abort', () => controller.abort(outer.signal.reason), { once: true });
+            const onOuterAbort = () => controller.abort(outer.signal.reason);
+            outer.signal.addEventListener('abort', onOuterAbort, { once: true });
+            detach = () => outer.signal.removeEventListener('abort', onOuterAbort);
         }
     }
-    return storage.run(controller, () => fn(controller));
+    try {
+        const result = storage.run(controller, () => fn(controller));
+        if (detach) {
+            if (result && typeof (result as unknown as PromiseLike<unknown>).then === 'function') {
+                return (result as unknown as Promise<unknown>).finally(detach) as unknown as T;
+            }
+            detach();
+        }
+        return result;
+    } catch (error) {
+        detach?.();
+        throw error;
+    }
 }
 
 /** The current scope's signal, if any (used by the fetch wrapper). */
@@ -37,7 +52,7 @@ export function currentAbortSignal(): AbortSignal | undefined {
     return storage.getStore()?.signal;
 }
 
-function abortReason(signal: AbortSignal): Error {
+export function abortReason(signal: AbortSignal): Error {
     return signal.reason instanceof Error ? signal.reason : new Error('aborted');
 }
 
@@ -45,6 +60,7 @@ function abortReason(signal: AbortSignal): Error {
  *  settles so a long-lived scope signal doesn't accumulate listeners. */
 export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
     if (signal.aborted) {
+        promise.catch(() => undefined);
         return Promise.reject(abortReason(signal));
     }
     let onAbort: () => void = () => undefined;

@@ -480,6 +480,9 @@ async function shutdown(signal: string): Promise<void> {
     scheduler.stop();
     healthService.stop();
     stopPackPolling();
+    jobs.cancelAll();
+    covers.abort();
+    events.close();
     await app.close();
     cacheStore.dispose();
     // solved-session pages + Chromium: teardown is ours, not puppeteer's.

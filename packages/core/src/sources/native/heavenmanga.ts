@@ -156,7 +156,7 @@ export class HeavenMangaConnector implements SourceAdapter {
         if (leer) {
             const readerUrl = absoluteUrl(leer, this.base);
             if (readerUrl && readerUrl !== chapterUrl) {
-                html = await this._getText(readerUrl);
+                html = await this._getText(pinToOrigin(readerUrl, this.base, { id: this.id }));
                 document = parseDocument(html);
             }
         }

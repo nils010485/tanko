@@ -7,7 +7,6 @@
  * filtered out of search results.
  */
 
-import { parseDocument } from '../../shims/dom.js';
 import { randomUserAgent } from '../../shims/request.js';
 import type { ChapterInfo, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { errorMessage, SourceError } from '../types.js';
@@ -56,11 +55,11 @@ export class TappytoonConnector implements SourceAdapter {
     readonly url = `${this.webBase}/en/comics/discover`;
 
     private headers: TappytoonHeaders | undefined;
+    private initPromise: Promise<void> | undefined;
 
     /** Extract an anonymous Bearer + device UUID from the Next.js payload. */
     private _parseHeaders(html: string): TappytoonHeaders | null {
-        const document = parseDocument(html);
-        const raw = document.querySelector('script#__NEXT_DATA__')?.textContent;
+        const raw = html.match(/<script\s+id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i)?.[1];
         if (!raw) {
             return null;
         }
@@ -82,38 +81,49 @@ export class TappytoonConnector implements SourceAdapter {
         if (this.headers) {
             return;
         }
-        try {
-            const response = await fetchWithTimeout(this.url, {
-                headers: { 'user-agent': randomUserAgent(), accept: 'text/html' },
-                redirect: 'follow'
-            });
-            const html = await response.text().catch(() => '');
-            const headers = response.ok ? this._parseHeaders(html) : null;
-            if (!headers) {
-                throw new SourceError(`__NEXT_DATA__ sans token device (HTTP ${response.status})`, this.id);
-            }
-            this.headers = headers;
-        } catch (error) {
-            if (error instanceof SourceError) {
-                throw error;
-            }
-            throw new SourceError(`Initialisation échouée: ${errorMessage(error)}`, this.id, error);
+        if (this.initPromise) {
+            return this.initPromise;
         }
+        this.initPromise = (async () => {
+            try {
+                const response = await fetchWithTimeout(this.url, {
+                    headers: { 'user-agent': randomUserAgent(), accept: 'text/html' },
+                    redirect: 'follow'
+                });
+                const html = await response.text().catch(() => '');
+                const headers = response.ok ? this._parseHeaders(html) : null;
+                if (!headers) {
+                    throw new SourceError(`__NEXT_DATA__ sans token device (HTTP ${response.status})`, this.id);
+                }
+                this.headers = headers;
+            } catch (error) {
+                if (error instanceof SourceError) {
+                    throw error;
+                }
+                throw new SourceError(`Initialisation échouée: ${errorMessage(error)}`, this.id, error);
+            } finally {
+                this.initPromise = undefined;
+            }
+        })();
+        return this.initPromise;
     }
 
     private async _getJson<T>(path: string, attempt = 0): Promise<T> {
         await this.initialize();
+        const usedHeaders = this.headers;
         try {
             const response = await fetchWithTimeout(`${this.apiBase}${path}`, {
                 headers: {
                     'user-agent': randomUserAgent(),
                     accept: 'application/json',
-                    ...(this.headers || {})
+                    ...(usedHeaders || {})
                 }
             });
             if (response.status === 401 && attempt === 0) {
-                // the device bearer expires: bootstrap a fresh one and retry once
-                this.headers = undefined;
+                await response.body?.cancel().catch(() => undefined);
+                if (this.headers === usedHeaders) {
+                    this.headers = undefined;
+                }
                 return await this._getJson<T>(path, 1);
             }
             if (!response.ok) {

@@ -11,6 +11,8 @@ import path from 'node:path';
 
 import { parseChapterNumber } from '../import/scanner.js';
 
+const MAX_FILENAME_BYTES = 200;
+
 export function sanitizeName(name: string): string {
     // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping C0/C1 control characters is the whole point of this sanitizer
     let result = String(name).replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
@@ -21,7 +23,27 @@ export function sanitizeName(name: string): string {
     } else {
         result = result.replace(/[/]/g, '');
     }
-    return result.replace(/[.\s]+$/g, '').trim() || 'untitled';
+    result = result
+        .replace(/^\.+/, '')
+        .replace(/[.\s]+$/g, '')
+        .trim();
+    if (!result) {
+        return 'untitled';
+    }
+    if (Buffer.byteLength(result, 'utf8') > MAX_FILENAME_BYTES) {
+        let truncated = '';
+        let bytes = 0;
+        for (const char of result) {
+            const len = Buffer.byteLength(char, 'utf8');
+            if (bytes + len > MAX_FILENAME_BYTES) {
+                break;
+            }
+            truncated += char;
+            bytes += len;
+        }
+        result = truncated.replace(/[.\s]+$/g, '').trim();
+    }
+    return result || 'untitled';
 }
 
 export interface ChapterPaths {
@@ -211,19 +233,22 @@ interface MimeSignature {
 }
 
 /** Magic-byte signatures, in detection order (first match wins). */
-const SIGNATURES: MimeSignature[] = [
-    { mime: 'image/webp', offset: 8, minLength: 11, bytes: [0x57, 0x45, 0x42, 0x50] }, // WEBP
+const SIGNATURES: Array<MimeSignature & { prefix?: number[] }> = [
+    { mime: 'image/webp', offset: 8, minLength: 11, bytes: [0x57, 0x45, 0x42, 0x50], prefix: [0x52, 0x49, 0x46, 0x46] }, // RIFF....WEBP
     { mime: 'image/jpeg', offset: 0, minLength: 3, bytes: [0xff, 0xd8, 0xff] },
-    { mime: 'image/png', offset: 1, minLength: 3, bytes: [0x50, 0x4e, 0x47] }, // PNG
+    { mime: 'image/png', offset: 0, minLength: 3, bytes: [0x89, 0x50, 0x4e, 0x47] }, // \x89PNG
     { mime: 'image/gif', offset: 0, minLength: 3, bytes: [0x47, 0x49, 0x46] }, // GIF
     { mime: 'image/bmp', offset: 0, minLength: 2, bytes: [0x42, 0x4d] }, // BM
-    { mime: 'image/avif', offset: 4, minLength: 12, bytes: [0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66] } // ftypavif
+    { mime: 'image/avif', offset: 4, minLength: 11, bytes: [0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x66] }, // ftypavif
+    { mime: 'image/avif', offset: 4, minLength: 11, bytes: [0x66, 0x74, 0x79, 0x70, 0x61, 0x76, 0x69, 0x73] }, // ftypavis
+    { mime: 'image/avif', offset: 4, minLength: 11, bytes: [0x66, 0x74, 0x79, 0x70, 0x6d, 0x69, 0x66, 0x31] } // ftypmif1
 ];
 
 /** Detect the real mime type from the file signature (like legacy Storage._applyRealMime). */
 export function detectMime(data: Uint8Array, fallback: string): string {
     for (const signature of SIGNATURES) {
-        const matches = data.length > signature.minLength && signature.bytes.every((byte, index) => data[signature.offset + index] === byte);
+        const prefixOk = !signature.prefix || signature.prefix.every((byte, index) => data[index] === byte);
+        const matches = data.length > signature.minLength && prefixOk && signature.bytes.every((byte, index) => data[signature.offset + index] === byte);
         if (matches) {
             return signature.mime;
         }

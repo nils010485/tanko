@@ -4,7 +4,7 @@
  * silent truncation. Also hosts the shared status badge components.
  */
 import type { LibraryChapterDto } from '@tanko/shared';
-import { type ReactNode, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/index.js';
 import { chapterStatusHint, chapterStatusKey } from '../lib/chapters.js';
 import { Badge, type BadgeTone } from './ui.js';
@@ -15,6 +15,7 @@ interface ChapterListItem {
     /** Small trailing annotation (e.g. chapter language badge). */
     badge?: ReactNode;
     node?: ReactNode;
+    renderNode?: () => ReactNode;
 }
 
 /** Optional row selection (checkbox + shift-click range) driven by the parent. */
@@ -66,8 +67,11 @@ export function ChapterList({ items, selection, resetKey }: { items: ChapterList
     if (seenKey !== resetKey) {
         setSeenKey(resetKey);
         setVisible(BATCH);
-        anchorRef.current = null;
     }
+    useEffect(() => {
+        void resetKey;
+        anchorRef.current = null;
+    }, [resetKey]);
 
     /** Toggle one row, or the whole anchor→key range on shift-click. */
     const toggle = (key: string, range: boolean) => {
@@ -114,7 +118,7 @@ export function ChapterList({ items, selection, resetKey }: { items: ChapterList
                         </span>
                         {item.badge && <span className="flex-none">{item.badge}</span>}
                     </span>
-                    {item.node}
+                    {item.renderNode ? item.renderNode() : item.node}
                 </div>
             ))}
             {items.length > visible && (

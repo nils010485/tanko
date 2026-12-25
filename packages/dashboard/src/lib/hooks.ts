@@ -16,34 +16,49 @@ export function useOnSourcesVersion(version: number, refresh: () => Promise<unkn
     }, [version, refresh]);
 }
 
-/**
- * Invoke `onEscape` on Escape key presses while `active` (default: always).
- * Used by modals/dialogs as the keyboard counterpart of the backdrop click.
- */
 export function useEscapeKey(onEscape: () => void, active = true): void {
+    const onEscapeRef = useRef(onEscape);
+    onEscapeRef.current = onEscape;
     useEffect(() => {
         if (!active) {
             return undefined;
         }
         const onKey = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
-                onEscape();
+                onEscapeRef.current();
             }
         };
         document.addEventListener('keydown', onKey);
         return () => document.removeEventListener('keydown', onKey);
-    }, [onEscape, active]);
+    }, [active]);
 }
 
-export function usePoll(fetch: () => Promise<void>, intervalMs = 3000, onError?: (message: string) => void): void {
+export function usePoll(fetch: () => Promise<void>, intervalMs = 3000, onError?: (message: string) => void, enabled = true): void {
     const fetchRef = useRef(fetch);
     fetchRef.current = fetch;
     const onErrorRef = useRef(onError);
     onErrorRef.current = onError;
     useEffect(() => {
+        if (!enabled) {
+            return undefined;
+        }
         let alive = true;
         let failing = false;
-        const poll = async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const schedule = () => {
+            if (!alive) {
+                return;
+            }
+            timer = setTimeout(() => void run(), intervalMs);
+        };
+        const run = async () => {
+            if (!alive) {
+                return;
+            }
+            if (typeof document !== 'undefined' && document.hidden) {
+                schedule();
+                return;
+            }
             try {
                 await fetchRef.current();
                 failing = false;
@@ -53,14 +68,22 @@ export function usePoll(fetch: () => Promise<void>, intervalMs = 3000, onError?:
                 }
                 failing = true;
             }
+            schedule();
         };
-        void poll();
-        const timer = setInterval(poll, intervalMs);
+        const onVisibility = () => {
+            if (!document.hidden && alive) {
+                clearTimeout(timer);
+                void run();
+            }
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+        void run();
         return () => {
             alive = false;
-            clearInterval(timer);
+            clearTimeout(timer);
+            document.removeEventListener('visibilitychange', onVisibility);
         };
-    }, [intervalMs]);
+    }, [intervalMs, enabled]);
 }
 /**
  * A ref flipped to true on unmount - long loops started from onClick
@@ -88,18 +111,39 @@ export function useUnmounted(): React.MutableRefObject<boolean> {
 export function useLongPress(enabled: boolean, onPress: (id: number) => void) {
     const pressState = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
     const pressFired = useRef(false);
+    const resetFiredTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const clearPress = () => {
         if (pressState.current) {
             clearTimeout(pressState.current.timer);
             pressState.current = null;
         }
     };
+    const clearPressAndArmReset = () => {
+        clearPress();
+        if (pressFired.current) {
+            clearTimeout(resetFiredTimer.current);
+            resetFiredTimer.current = setTimeout(() => {
+                pressFired.current = false;
+            }, 0);
+        }
+    };
+    useEffect(
+        () => () => {
+            if (pressState.current) {
+                clearTimeout(pressState.current.timer);
+                pressState.current = null;
+            }
+            clearTimeout(resetFiredTimer.current);
+        },
+        []
+    );
     return (id: number) => ({
         onPointerDown: (event: React.PointerEvent) => {
             if (!enabled) {
                 return;
             }
             clearPress();
+            clearTimeout(resetFiredTimer.current);
             pressFired.current = false;
             const { clientX: x, clientY: y } = event;
             pressState.current = {
@@ -118,12 +162,13 @@ export function useLongPress(enabled: boolean, onPress: (id: number) => void) {
                 clearPress();
             }
         },
-        onPointerUp: clearPress,
-        onPointerLeave: clearPress,
-        onPointerCancel: clearPress,
+        onPointerUp: clearPressAndArmReset,
+        onPointerLeave: clearPressAndArmReset,
+        onPointerCancel: clearPressAndArmReset,
         onClickCapture: (event: React.MouseEvent) => {
             if (pressFired.current) {
                 pressFired.current = false;
+                clearTimeout(resetFiredTimer.current);
                 event.preventDefault();
                 event.stopPropagation();
             }

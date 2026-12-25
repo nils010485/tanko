@@ -38,6 +38,9 @@ export interface WireRequest {
     url: string;
     method: string;
     headers: Array<[string, string]>;
+    /** Binary payload transferred natively via V8 structured clone (preferred over base64). */
+    body?: Uint8Array;
+    /** Legacy base64 payload (accepted for backwards compatibility). */
     bodyB64?: string;
     /** Per-attempt budget the parent applies to its own fetch. */
     timeoutMs?: number;
@@ -46,10 +49,21 @@ export interface WireRequest {
 export interface WireResponse {
     status: number;
     headers: Array<[string, string]>;
-    bodyB64: string;
+    /** Binary payload transferred natively via V8 structured clone (preferred over base64). */
+    body?: Uint8Array;
+    /** Legacy base64 payload (accepted for backwards compatibility). */
+    bodyB64?: string;
     /** Final URL after redirects; absent when the transport cannot report one. */
     url?: string;
 }
+
+export function wireBodyToBuffer(wire: { body?: Uint8Array; bodyB64?: string }): Buffer<ArrayBuffer> {
+    if (wire.body) {
+        return Buffer.from(wire.body.buffer as ArrayBuffer, wire.body.byteOffset, wire.body.byteLength);
+    }
+    return wire.bodyB64 ? Buffer.from(wire.bodyB64, 'base64') : Buffer.alloc(0);
+}
+
 export type FetchVia = (request: WireRequest) => Promise<WireResponse>;
 
 export type EvalOutcome = { ok: true; value: unknown } | { ok: false; error: string };
@@ -107,18 +121,27 @@ export async function runPageEvaluation(payload: EvalPayload, fetchVia: FetchVia
             timeoutMs: Math.min(request.timeoutMs ?? SANDBOX_FETCH_TIMEOUT_MS, remaining)
         });
         const nullBody = response.status === 204 || response.status === 205 || response.status === 304;
-        return new Response(nullBody ? null : Buffer.from(response.bodyB64, 'base64'), { status: response.status, headers: response.headers });
+        const body = nullBody ? null : wireBodyToBuffer(response);
+        return new Response(body, {
+            status: response.status,
+            headers: response.headers
+        });
     };
 
-    const sandboxFetch = async (input: Request | string, init?: RequestInit): Promise<Response> => {
-        const request = typeof input === 'string' ? new Request(new URL(input, location.href).href, init) : input;
+    const sandboxFetch = async (input: Request | URL | string, init?: RequestInit): Promise<Response> => {
+        const request =
+            input instanceof Request
+                ? init
+                    ? new Request(input, init)
+                    : input
+                : new Request(new URL(input instanceof URL ? input.href : String(input), location.href).href, init);
         // browsers send the page URL as Referer on every subrequest;
         // hotlink protection (mangahere & co.) rejects without it
         if (!request.headers.has('x-referer')) {
             request.headers.set('x-referer', location.href);
         }
-        const bodyB64 = request.method === 'GET' || request.method === 'HEAD' ? undefined : Buffer.from(await request.arrayBuffer()).toString('base64');
-        return wire({ url: request.url, method: request.method, headers: [...request.headers.entries()], bodyB64 });
+        const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : new Uint8Array(await request.arrayBuffer());
+        return wire({ url: request.url, method: request.method, headers: [...request.headers.entries()], body });
     };
 
     // jQuery is always loaded from an external <script src> which we never
@@ -176,13 +199,13 @@ export async function runPageEvaluation(payload: EvalPayload, fetchVia: FetchVia
                     url: target.href,
                     method,
                     headers: [...headers.entries()],
-                    bodyB64: body === undefined || method === 'GET' ? undefined : Buffer.from(body).toString('base64'),
+                    body: body === undefined || method === 'GET' ? undefined : Buffer.from(body),
                     timeoutMs: Math.min(remaining, AJAX_ATTEMPT_TIMEOUT_MS)
                 });
                 if (wireResponse.status < 200 || wireResponse.status >= 300) {
                     break;
                 }
-                text = Buffer.from(wireResponse.bodyB64, 'base64').toString('utf8');
+                text = wireBodyToBuffer(wireResponse).toString('utf8');
                 // some endpoints (e.g. mangahere chapterfun.ashx) intermittently
                 // answer 200 with an empty body - retry with backoff instead of
                 // returning junk the connector's eval() cannot use
@@ -265,13 +288,16 @@ export async function runPageEvaluation(payload: EvalPayload, fetchVia: FetchVia
     const context = vm.createContext(sandbox);
 
     // Execute inline scripts so site-defined globals (e.g. ts_reader) exist.
-    // External scripts (src=...) are skipped.
     for (const element of [...document.querySelectorAll('script')]) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+            break;
+        }
         const source = element.getAttribute('src');
         const code = element.textContent;
         if (!source && code && code.trim()) {
             try {
-                vm.runInContext(code, context, { timeout: inlineTimeout });
+                vm.runInContext(code, context, { timeout: Math.min(inlineTimeout, remaining) });
             } catch {
                 /* page scripts may fail harmlessly (missing browser APIs) */
             }
@@ -282,15 +308,16 @@ export async function runPageEvaluation(payload: EvalPayload, fetchVia: FetchVia
     // statement semicolon (« new Promise(...); ») - a naive
     // '(' + script + ')' wrap is then a syntax error
     const expression = script.trim().replace(/;+\s*$/, '');
+    const snippetBudget = Math.max(1, deadline - Date.now());
     let result: unknown;
     try {
-        result = vm.runInContext(`(${expression})`, context, { timeout: timeoutMs });
+        result = vm.runInContext(`(${expression})`, context, { timeout: snippetBudget });
     } catch (error) {
         if (!(error instanceof SyntaxError)) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
         }
         try {
-            result = vm.runInContext(`(function(){${expression}})()`, context, { timeout: timeoutMs });
+            result = vm.runInContext(`(function(){${expression}})()`, context, { timeout: Math.max(1, deadline - Date.now()) });
         } catch (retryError) {
             return { ok: false, error: retryError instanceof Error ? retryError.message : String(retryError) };
         }
@@ -298,16 +325,18 @@ export async function runPageEvaluation(payload: EvalPayload, fetchVia: FetchVia
     // the snippet may resolve a promise that never settles (a page script
     // waiting on browser-only APIs) - race it so the child always answers
     const settled = Promise.resolve(result);
+    let expireTimer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<never>((_, reject) => {
         // inline scripts already consumed part of the budget - race on what's left
-        const timer = setTimeout(() => reject(new Error('script evaluation timed out')), Math.max(1, deadline - Date.now()));
-        timer.unref?.();
+        expireTimer = setTimeout(() => reject(new Error('script evaluation timed out')), Math.max(1, deadline - Date.now()));
+        expireTimer.unref?.();
     });
     try {
         return { ok: true, value: await Promise.race([settled, expired]) };
     } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
+        clearTimeout(expireTimer);
         for (const id of trackedTimers) {
             clearTimeout(id); // Node timers: clearTimeout also clears intervals
         }
@@ -344,13 +373,17 @@ if (typeof process.send === 'function' && process.env.TANKO_EVAL_CHILD === '1') 
     const pendingFetches = new Map<number, { resolve: (response: WireResponse) => void; reject: (error: Error) => void }>();
     let nextRequestId = 1;
     const finish = (outcome: EvalOutcome) => {
-        send({ type: 'result', outcome: serializeOutcome(outcome) }, undefined, undefined, error => {
-            if (error) {
-                process.exit(1);
-            }
-        });
-        // give the IPC write a moment, then leave no timers behind
-        setTimeout(() => process.exit(0), 100).unref?.();
+        const sendFinal = (payload: EvalOutcome) => {
+            send({ type: 'result', outcome: payload }, undefined, undefined, error => {
+                process.exit(error ? 1 : 0);
+            });
+        };
+        try {
+            sendFinal(outcome);
+        } catch {
+            sendFinal(serializeOutcome(outcome));
+        }
+        setTimeout(() => process.exit(0), 2000).unref?.();
     };
     process.on('message', (message: ParentToChild) => {
         if (message.type === 'fetch-result') {

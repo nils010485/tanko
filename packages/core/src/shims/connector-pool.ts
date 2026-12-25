@@ -15,14 +15,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errorMessage } from '../sources/types.js';
+import { abortReason, raceAbort } from './abort-scope.js';
 import type { ConnectorCommand, ConnectorEvent, RenderOptions, RenderResult } from './connector-worker.js';
 import { dependencyRoot } from './evaluate.js';
-import type { WireRequest, WireResponse } from './evaluate-child.js';
-import { type HeadlessRequest, HostGate } from './request.js';
+import { type WireRequest, type WireResponse, wireBodyToBuffer } from './evaluate-child.js';
+import { type HeadlessRequest, HostGate, readCappedBody } from './request.js';
 
 const DEFAULT_POOL_SIZE = 4;
 const DEFAULT_OP_TIMEOUT_MS = 90_000;
 const READY_TIMEOUT_MS = 20_000;
+const CANCEL_RECYCLE_GRACE_MS = 10_000;
 
 type SpawnMode = 'unknown' | 'hardened' | 'plain';
 /** Same ladder as evaluate.ts: a refused hardened spawn degrades once to a plain one. */
@@ -73,9 +75,11 @@ interface Slot {
 
 interface PendingOp {
     opId: number;
+    slotIndex: number;
     child: ChildProcess;
     connectorId: string;
     timer: ReturnType<typeof setTimeout>;
+    hostAbort: AbortController;
     signal?: AbortSignal;
     onAbort?: () => void;
     resolve: (value: unknown) => void;
@@ -109,6 +113,7 @@ export class ConnectorPool {
     private readonly assignments = new Map<string, number>();
     private readonly loads = new Map<string, { child: ChildProcess; promise: Promise<void> }>();
     private readonly pendingOps = new Map<number, PendingOp>();
+    private readonly cancellingOps = new Map<number, { slotIndex: number; child: ChildProcess; timer: ReturnType<typeof setTimeout> }>();
     private readonly pendingLoads = new Map<string, PendingLoad>();
     private nextOpId = 1;
     private cursor = 0;
@@ -135,19 +140,25 @@ export class ConnectorPool {
             throw new Error('connector pool is disposed');
         }
         if (signal?.aborted) {
-            throw signal.reason instanceof Error ? signal.reason : new Error('aborted');
+            throw abortReason(signal);
         }
         const slotIndex = this.assign(connectorId);
-        const child = await this.ensureWorker(slotIndex, filePath);
-        await this.ensureLoaded(slotIndex, connectorId, filePath, child);
+        const child = signal ? await raceAbort(this.ensureWorker(slotIndex, filePath), signal) : await this.ensureWorker(slotIndex, filePath);
+        const loadPromise = this.ensureLoaded(slotIndex, connectorId, filePath, child);
+        if (signal) {
+            await raceAbort(loadPromise, signal);
+        } else {
+            await loadPromise;
+        }
         // an abort that landed while the worker spawned/loaded must not be lost:
         // the signal never re-fires and the listener below is not attached yet
         if (signal?.aborted) {
-            throw signal.reason instanceof Error ? signal.reason : new Error('aborted');
+            throw abortReason(signal);
         }
 
         const opId = this.nextOpId++;
         const value = await new Promise<unknown>((resolve, reject) => {
+            const hostAbort = new AbortController();
             const timer = setTimeout(() => {
                 // the op may hold the worker in a synchronous parse forever:
                 // settling is not enough, the process has to go
@@ -162,13 +173,23 @@ export class ConnectorPool {
             timer.unref?.();
             const onAbort = () => {
                 // settle now: the worker may be inside a synchronous parse and never
-                // ack the cancel, so the caller must not wait for it
-                const reason = signal?.reason instanceof Error ? signal.reason : new Error('aborted');
+                const reason = signal ? abortReason(signal) : new Error('aborted');
+                const op = this.pendingOps.get(opId);
                 void this.cancel(connectorId, opId);
-                this.settleOp(this.pendingOps.get(opId), false, reason);
+                this.settleOp(op, false, reason);
+                if (op && this.slots[slotIndex].child === op.child) {
+                    const graceTimer = setTimeout(() => {
+                        this.cancellingOps.delete(opId);
+                        if (this.slots[slotIndex].child === op.child) {
+                            this.recycle(slotIndex);
+                        }
+                    }, CANCEL_RECYCLE_GRACE_MS);
+                    graceTimer.unref?.();
+                    this.cancellingOps.set(opId, { slotIndex, child: op.child, timer: graceTimer });
+                }
             };
             signal?.addEventListener('abort', onAbort, { once: true });
-            this.pendingOps.set(opId, { opId, child, connectorId, timer, signal, onAbort, resolve, reject });
+            this.pendingOps.set(opId, { opId, slotIndex, child, connectorId, timer, hostAbort, signal, onAbort, resolve, reject });
             this.syncRef(child);
             child.send({ type: 'op', opId, connectorId, method, args } satisfies ConnectorCommand, error => {
                 if (error) {
@@ -185,6 +206,7 @@ export class ConnectorPool {
         if (!op || op.connectorId !== connectorId) {
             return;
         }
+        op.hostAbort.abort(new Error('operation cancelled'));
         this.reply(op.child, { type: 'cancel', opId });
     }
 
@@ -194,6 +216,10 @@ export class ConnectorPool {
             return;
         }
         this.disposed = true;
+        for (const cancelling of this.cancellingOps.values()) {
+            clearTimeout(cancelling.timer);
+        }
+        this.cancellingOps.clear();
         for (const op of [...this.pendingOps.values()]) {
             this.settleOp(op, false, new Error('connector pool is disposed'));
         }
@@ -338,7 +364,7 @@ export class ConnectorPool {
         if (pending && pending.child === child) {
             return pending.promise;
         }
-        const promise = this.loadConnector(connectorId, filePath, child).finally(() => {
+        const promise = this.loadConnector(slotIndex, connectorId, filePath, child).finally(() => {
             // a newer load may have replaced this entry while it was in flight
             if (this.loads.get(connectorId)?.promise === promise) {
                 this.loads.delete(connectorId);
@@ -348,7 +374,7 @@ export class ConnectorPool {
         return promise;
     }
 
-    private loadConnector(connectorId: string, filePath: string, child: ChildProcess): Promise<void> {
+    private loadConnector(slotIndex: number, connectorId: string, filePath: string, child: ChildProcess): Promise<void> {
         return new Promise<void>((resolve, reject) => {
             let pending: PendingLoad;
             const timer = setTimeout(() => {
@@ -356,6 +382,10 @@ export class ConnectorPool {
                 // have replaced it, and must not be orphaned by a stale timer
                 if (this.pendingLoads.get(connectorId) === pending) {
                     this.pendingLoads.delete(connectorId);
+                }
+                this.syncRef(child);
+                if (this.slots[slotIndex].child === child) {
+                    this.recycle(slotIndex);
                 }
                 reject(new Error(`connector "${connectorId}" load timed out after ${this.opTimeoutMs}ms`));
             }, this.opTimeoutMs);
@@ -369,6 +399,7 @@ export class ConnectorPool {
                     if (this.pendingLoads.get(connectorId) === pending) {
                         this.pendingLoads.delete(connectorId);
                     }
+                    this.syncRef(child);
                     reject(error);
                 }
             });
@@ -384,6 +415,7 @@ export class ConnectorPool {
                 }
                 clearTimeout(load.timer);
                 this.pendingLoads.delete(message.connectorId);
+                this.syncRef(child);
                 if (message.ok) {
                     this.slots[slotIndex].loaded.add(message.connectorId);
                     load.resolve();
@@ -393,6 +425,12 @@ export class ConnectorPool {
                 return;
             }
             case 'op-result': {
+                const cancelling = this.cancellingOps.get(message.opId);
+                if (cancelling && cancelling.child === child) {
+                    clearTimeout(cancelling.timer);
+                    this.cancellingOps.delete(message.opId);
+                    return;
+                }
                 const op = this.pendingOps.get(message.opId);
                 if (!op || op.child !== child) {
                     return;
@@ -411,31 +449,48 @@ export class ConnectorPool {
         }
     }
 
-    private async answerFetch(child: ChildProcess, message: { reqId: number; request: WireRequest }): Promise<void> {
+    private async answerFetch(
+        child: ChildProcess,
+        message: { reqId: number; opId?: number; sandboxed?: boolean; pageUrl?: string; request: WireRequest }
+    ): Promise<void> {
+        const op = message.opId !== undefined ? this.pendingOps.get(message.opId) : undefined;
+        const signal = op && op.child === child ? op.hostAbort.signal : undefined;
         try {
             const wire = message.request;
+            if (message.sandboxed) {
+                const answer = await this.request.fetchSandboxed(message.pageUrl ?? '', wire, signal);
+                this.reply(child, { type: 'fetch-result', reqId: message.reqId, response: answer });
+                return;
+            }
             const request = {
                 url: wire.url,
                 method: wire.method,
                 headers: new Headers(wire.headers),
-                _body: wire.bodyB64 ? Buffer.from(wire.bodyB64, 'base64') : undefined
+                _body: wire.body || wire.bodyB64 ? wireBodyToBuffer(wire) : undefined
             };
-            const response = await this.gate.run(wire.url, () => this.request.fetch(request, wire.timeoutMs));
-            const bodyB64 = Buffer.from(await response.arrayBuffer()).toString('base64');
-            const answer: WireResponse = { status: response.status, headers: [...response.headers.entries()], bodyB64, url: response.url };
+            const response = await this.gate.run(wire.url, () => this.request.fetch(request, wire.timeoutMs, signal));
+            const body = await readCappedBody(response);
+            const answer: WireResponse = { status: response.status, headers: [...response.headers.entries()], body, url: response.url };
             this.reply(child, { type: 'fetch-result', reqId: message.reqId, response: answer });
         } catch (error) {
             this.reply(child, { type: 'fetch-error', reqId: message.reqId, message: errorMessage(error) });
         }
     }
 
-    private async answerRender(child: ChildProcess, message: { reqId: number; url: string; opts: RenderOptions }): Promise<void> {
+    private async answerRender(child: ChildProcess, message: { reqId: number; opId?: number; url: string; opts: RenderOptions }): Promise<void> {
         if (!this.renderPage) {
             this.reply(child, { type: 'render-error', reqId: message.reqId, message: 'no page renderer configured' });
             return;
         }
+        const op = message.opId !== undefined ? this.pendingOps.get(message.opId) : undefined;
+        const signal = op && op.child === child ? op.hostAbort.signal : undefined;
+        if (signal?.aborted) {
+            this.reply(child, { type: 'render-error', reqId: message.reqId, message: errorMessage(abortReason(signal)) });
+            return;
+        }
         try {
-            const rendered = await this.renderPage(message.url, message.opts);
+            const renderPromise = this.renderPage(message.url, message.opts);
+            const rendered = signal ? await raceAbort(renderPromise, signal) : await renderPromise;
             this.reply(child, { type: 'render-result', reqId: message.reqId, html: rendered.html, finalUrl: rendered.finalUrl });
         } catch (error) {
             this.reply(child, { type: 'render-error', reqId: message.reqId, message: errorMessage(error) });
@@ -454,6 +509,9 @@ export class ConnectorPool {
             return;
         }
         clearTimeout(op.timer);
+        if (!ok) {
+            op.hostAbort.abort(value instanceof Error ? value : new Error(String(value)));
+        }
         if (op.onAbort && op.signal) {
             op.signal.removeEventListener('abort', op.onAbort);
         }
@@ -490,6 +548,12 @@ export class ConnectorPool {
         if (slot.child === child) {
             slot.child = undefined;
             slot.loaded.clear();
+        }
+        for (const [opId, cancelling] of this.cancellingOps) {
+            if (cancelling.child === child) {
+                clearTimeout(cancelling.timer);
+                this.cancellingOps.delete(opId);
+            }
         }
         for (const op of [...this.pendingOps.values()]) {
             if (op.child === child) {

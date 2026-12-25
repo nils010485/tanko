@@ -36,6 +36,7 @@ export function migrateLibrarySchema(db: Database): void {
             UNIQUE(entry_id, chapter_id)
         );
         CREATE INDEX IF NOT EXISTS idx_library_chapters_entry ON library_chapters(entry_id, status);
+        CREATE INDEX IF NOT EXISTS idx_library_chapters_discovered ON library_chapters(entry_id, discovered_at DESC, id DESC);
         CREATE TABLE IF NOT EXISTS chapter_history (
             id         INTEGER PRIMARY KEY AUTOINCREMENT,
             entry_id   INTEGER NOT NULL,
@@ -56,6 +57,7 @@ export function migrateLibrarySchema(db: Database): void {
             data     TEXT NOT NULL,
             at       TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_entry_snapshots_entry ON entry_snapshots(entry_id, id DESC);
         CREATE TABLE IF NOT EXISTS source_outages (
             source_id    TEXT PRIMARY KEY,
             started_at   TEXT NOT NULL,
@@ -254,13 +256,14 @@ function normalizeAsuraChapters(db: Database): void {
             (row.status === 'downloaded' && row.path ? 0 : row.path ? 1 : row.status === 'downloaded' ? 2 : 3) * 1e9 - row.id;
         group.sort((a, b) => rank(a) - rank(b));
         const winner = group[0];
+        let mergedPath: string | null = winner.path;
+        let mergedDownloadedAt: string | null = winner.downloaded_at;
         for (const loser of group.slice(1)) {
-            // delete first: the loser may already carry the normalized id and
-            // UNIQUE(entry_id, chapter_id) would reject the winner's update
-            const { path, downloaded_at } = loser;
+            mergedPath ??= loser.path;
+            mergedDownloadedAt ??= loser.downloaded_at;
             remove.run(loser.id);
-            updateChapter.run(normalizeAsuraId(winner.chapter_id), path, downloaded_at, winner.id);
         }
+        updateChapter.run(normalizeAsuraId(winner.chapter_id), mergedPath, mergedDownloadedAt, winner.id);
     }
 }
 
@@ -270,8 +273,12 @@ function normalizeAsuraId(id: string): string {
         return id;
     }
     if (id.startsWith('http')) {
-        const url = new URL(id);
-        return `${url.origin}${normalizeAsuraPath(url.pathname)}`;
+        try {
+            const url = new URL(id);
+            return `${url.origin}${normalizeAsuraPath(url.pathname)}`;
+        } catch {
+            return normalizeAsuraPath(id);
+        }
     }
     return normalizeAsuraPath(id);
 }

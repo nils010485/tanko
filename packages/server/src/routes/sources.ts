@@ -82,7 +82,10 @@ async function enrichMangaDexCovers(mangas: MangaDto[]): Promise<MangaDto[]> {
         for (const id of ids) url.searchParams.append('ids[]', id);
         url.searchParams.append('includes[]', 'cover_art');
         const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
-        if (!response.ok) return mangas;
+        if (!response.ok) {
+            await response.body?.cancel().catch(() => undefined);
+            return mangas;
+        }
         const json: MangaDexResponse = await response.json();
         const covers = new Map<string, string>();
         for (const item of json.data || []) {
@@ -99,7 +102,8 @@ async function enrichMangaDexCovers(mangas: MangaDto[]): Promise<MangaDto[]> {
 
 /** Hard cap on proxied page images (memory safety). */
 const MAX_PAGE_IMAGE_BYTES = 8 * 1024 * 1024;
-const MAX_PAGE_IMAGE_CACHE_BYTES = 200 * 1024 * 1024;
+const MAX_PAGE_IMAGE_CACHE_BYTES = Number(process.env.TANKO_PAGE_CACHE_BYTES) || 64 * 1024 * 1024;
+const SOURCE_ROUTE_TIMEOUT_MS = 2 * 60 * 1000;
 /** Concurrent outbound page-image fetches per host: a preview must not storm a CDN. */
 const PAGE_IMAGE_HOST_CONCURRENCY = 4;
 /** Budget for the source's own image transport: its internal retry ladder can be long (comick ~254s) but must not hold a gate slot forever. */
@@ -137,7 +141,13 @@ function connectorPayloadTargets(url: string): string[] {
 
 function collectTargets(value: unknown): string[] {
     if (typeof value === 'string') {
-        return /^https?:\/\//i.test(value) ? [value] : [];
+        if (/^https?:\/\//i.test(value)) {
+            return [value];
+        }
+        if (value.startsWith('//')) {
+            return [`https:${value}`];
+        }
+        return [];
     }
     if (Array.isArray(value)) {
         return value.flatMap(collectTargets);
@@ -200,7 +210,8 @@ async function fetchPageImage(url: string, source: SourceAdapter | undefined): P
     if (adapter?.fetchPageImage) {
         try {
             const { mime, data } = await withTimeout(adapter.fetchPageImage(url), PAGE_IMAGE_FETCH_TIMEOUT_MS, `page image ${url}`);
-            return new Response(Buffer.from(data), { status: 200, headers: { 'content-type': mime } });
+            const view = Buffer.from(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
+            return new Response(view, { status: 200, headers: { 'content-type': mime } });
         } catch (error) {
             if ((error as Error).message !== NOT_IN_BROWSER_MODE) {
                 throw error;
@@ -312,7 +323,11 @@ export function registerSourceRoutes(
         }
         return withSource(reply, sourceRegistry, sourceId, async source => {
             const preferred = getPreferredLanguages();
-            const chapters = await source.getChapters({ id: mangaId, title }, { languages: preferred });
+            const chapters = await withTimeout(
+                source.getChapters({ id: mangaId, title }, { languages: preferred }),
+                SOURCE_ROUTE_TIMEOUT_MS,
+                `getChapters(${sourceId})`
+            );
             // multi-lingual sources (MangaDex, ...) carry the same chapter in
             // many languages: keep only the preferred ones, like library ingestion
             const filtered = chapters.filter(chapter => chapterAllowed(chapter.language, preferred));
@@ -338,7 +353,11 @@ export function registerSourceRoutes(
                 return reply.code(400).send({ error: 'Query parameters "mangaId" and "chapterId" are required' });
             }
             return withSource(reply, sourceRegistry, sourceId, async source => {
-                const pages = await source.getPages({ id: mangaId, title: mangaTitle || mangaId }, { id: chapterId, title: chapterTitle || chapterId });
+                const pages = await withTimeout(
+                    source.getPages({ id: mangaId, title: mangaTitle || mangaId }, { id: chapterId, title: chapterTitle || chapterId }),
+                    SOURCE_ROUTE_TIMEOUT_MS,
+                    `getPages(${sourceId})`
+                );
                 return { pages };
             });
         }
@@ -353,6 +372,11 @@ export function registerSourceRoutes(
         const url = request.query.url;
         if (!url) {
             return reply.code(400).send({ error: 'Query parameter "url" is required' });
+        }
+        try {
+            new URL(url);
+        } catch {
+            return reply.code(400).send({ error: 'Invalid "url" parameter' });
         }
         const source = await sourceRegistry.get(sourceId);
         const cacheKey = `${sourceId}:${url}`;

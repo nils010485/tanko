@@ -68,10 +68,13 @@ export async function fetchWithRetries(url: string, options: RetryingFetchOption
     }
     // protection/rate-limit responses -> transient, honor Retry-After
     if ((response.status === 403 || response.status === 429 || response.status >= 500) && attempt < RETRY_ATTEMPTS - 1) {
-        await new Promise(resolve => setTimeout(resolve, retryAfterMs(response) ?? RETRY_BASE_DELAY_MS * (attempt + 1)));
+        const delay = retryAfterMs(response) ?? RETRY_BASE_DELAY_MS * (attempt + 1);
+        await response.body?.cancel().catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, delay));
         return fetchWithRetries(url, options, attempt + 1);
     }
     if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         // permanent client errors (404, ...) -> fail fast, no retry
         throw new SourceError(`GET ${url} returned ${response.status}`, options.id);
     }
@@ -118,6 +121,7 @@ export async function fetchJson<T>(url: string | URL, options: FetchJsonOptions)
     });
     const httpSite = options.hostname ?? new URL(String(url)).hostname;
     if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         throw new SourceError(`HTTP ${response.status} sur ${httpSite}`, options.id);
     }
     try {
@@ -140,6 +144,7 @@ export async function fetchRefererImage(url: string, options: RefererImageOption
         signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS)
     });
     if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         throw new SourceError(options.error(response.status, new URL(url).hostname), options.id);
     }
     const buffer = await response.arrayBuffer();
@@ -217,16 +222,25 @@ export interface NativeTextOptions {
 export async function fetchNativeText(url: string, options: NativeTextOptions): Promise<string> {
     let response: Response | undefined;
     try {
+        const { headers: initHeaders, signal: initSignal, ...restInit } = options.init ?? {};
+        const mergedHeaders = new Headers({
+            'user-agent': randomUserAgent(),
+            accept: 'text/html,application/xhtml+xml',
+            'accept-language': 'en,*;q=0.5',
+            ...options.headers
+        });
+        if (initHeaders) {
+            for (const [key, value] of new Headers(initHeaders).entries()) {
+                mergedHeaders.set(key, value);
+            }
+        }
+        const timeoutSignal = AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+        const signal = initSignal ? AbortSignal.any([initSignal, timeoutSignal]) : timeoutSignal;
         response = await fetch(url, {
-            headers: {
-                'user-agent': randomUserAgent(),
-                accept: 'text/html,application/xhtml+xml',
-                'accept-language': 'en,*;q=0.5',
-                ...options.headers
-            },
             redirect: 'follow',
-            signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
-            ...options.init
+            ...restInit,
+            headers: mergedHeaders,
+            signal
         });
     } catch {
         /* network error -> browser fallback below */

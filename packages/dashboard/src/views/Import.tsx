@@ -5,7 +5,7 @@
  */
 
 import type { SourceDto } from '@tanko/shared';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IconAlert, IconCheck, IconFolder, IconImport, IconPlay, IconRefresh, IconX } from '../components/icons.js';
 import { Badge, Button, Card, EmptyState, Input, ProgressBar, SectionTitle, Toggle } from '../components/ui.js';
 import { type TFunction, useI18n } from '../i18n/index.js';
@@ -40,12 +40,25 @@ export default function Import({ onImported }: { onImported: () => void }) {
     /** Source ids the matching phase is restricted to (empty = every usable source). */
     const [sourceFilter, setSourceFilter] = useState<Set<string>>(new Set());
     const [sources, setSources] = useState<SourceDto[]>([]);
+    const [sourceSearch, setSourceSearch] = useState('');
     const [showAdvanced, setShowAdvanced] = useState(false);
     const [concurrency, setConcurrency] = useState('');
+    const aliveRef = useRef(true);
+    const prevJobStatusRef = useRef<string | null>(null);
+
+    useEffect(() => {
+        aliveRef.current = true;
+        return () => {
+            aliveRef.current = false;
+        };
+    }, []);
 
     const refresh = useCallback(async () => {
         try {
-            setState(await api.importJobStatus());
+            const next = await api.importJobStatus();
+            if (aliveRef.current) {
+                setState(next);
+            }
         } catch {
             /* keep the last known state */
         }
@@ -53,26 +66,73 @@ export default function Import({ onImported }: { onImported: () => void }) {
 
     useEffect(() => {
         void refresh();
-        const timer = setInterval(refresh, 2000);
-        return () => clearInterval(timer);
     }, [refresh]);
 
+    const jobStatus = state?.job?.status ?? null;
     useEffect(() => {
+        if (!jobStatus || !ACTIVE_STATUSES.has(jobStatus)) {
+            return undefined;
+        }
+        let cancelled = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const schedule = () => {
+            timer = setTimeout(async () => {
+                if (cancelled) return;
+                if (document.visibilityState !== 'hidden') {
+                    await refresh();
+                }
+                if (!cancelled) {
+                    schedule();
+                }
+            }, 2000);
+        };
+        schedule();
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [jobStatus, refresh]);
+
+    useEffect(() => {
+        if (prevJobStatusRef.current === 'syncing' && jobStatus === 'done') {
+            onImported();
+        }
+        prevJobStatusRef.current = jobStatus;
+    }, [jobStatus, onImported]);
+
+    useEffect(() => {
+        let alive = true;
         api.sources()
-            .then(setSources)
+            .then(list => {
+                if (alive) setSources(list);
+            })
             .catch(() => undefined); // the filter simply stays empty (all sources)
+        return () => {
+            alive = false;
+        };
     }, []);
     useEffect(() => {
+        let alive = true;
         void (async () => {
             try {
                 const data = await api.settings();
+                if (!alive) return;
                 setStoragePath(data.queue.dataDirectory);
                 setFolderPath(prev => prev || data.queue.dataDirectory);
             } catch {
                 /* the warning simply stays hidden */
             }
         })();
+        return () => {
+            alive = false;
+        };
     }, []);
+
+    const visibleSources = useMemo(() => {
+        const needle = sourceSearch.trim().toLowerCase();
+        const filtered = needle ? sources.filter(source => source.label.toLowerCase().includes(needle) || source.id.toLowerCase().includes(needle)) : sources;
+        return { items: filtered.slice(0, 80), total: filtered.length };
+    }, [sources, sourceSearch]);
 
     const job = state?.job || null;
     const counters = state?.counters;
@@ -97,16 +157,19 @@ export default function Import({ onImported }: { onImported: () => void }) {
 
     const start = run(async () => {
         const parsedConcurrency = Number.parseInt(concurrency, 10);
+        const clampedConcurrency = Number.isInteger(parsedConcurrency) && parsedConcurrency >= 1 ? Math.min(16, parsedConcurrency) : undefined;
         await api.importJobStart({
             path: folderPath.trim(),
             autoConfirm,
             autoDownload,
-            concurrency: Number.isInteger(parsedConcurrency) && parsedConcurrency >= 1 ? parsedConcurrency : undefined,
+            concurrency: clampedConcurrency,
             sourceIds: sourceFilter.size > 0 ? [...sourceFilter] : undefined
         });
         // the server adopts a differing folder as the storage folder - resync
         const data = await api.settings();
-        setStoragePath(data.queue.dataDirectory);
+        if (aliveRef.current) {
+            setStoragePath(data.queue.dataDirectory);
+        }
     }, 'start');
 
     /** Folder preview: same scanner the job will run, without any mutation. */
@@ -126,7 +189,6 @@ export default function Import({ onImported }: { onImported: () => void }) {
     const confirmAll = runJobAction(id => api.importJobConfirm(id, 'all'));
     const sync = runJobAction(async id => {
         await api.importJobSync(id);
-        onImported();
     });
 
     const choose = (item: ImportJobSeries, candidateKey: string) =>
@@ -215,10 +277,16 @@ export default function Import({ onImported }: { onImported: () => void }) {
                                 />
                             </div>
                             <div>
-                                <p className="mb-1 text-xs font-medium text-fg">{t('import.sourcesFilterLabel')}</p>
+                                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-xs font-medium text-fg">
+                                        {t('import.sourcesFilterLabel')}
+                                        {sourceFilter.size > 0 ? ` (${sourceFilter.size})` : ''}
+                                    </p>
+                                    <Input className="w-48" value={sourceSearch} onChange={setSourceSearch} placeholder={t('discover.searchPlaceholder')} />
+                                </div>
                                 <p className="mb-2 text-xs text-faint">{t('import.sourcesFilterHint')}</p>
-                                <div className="flex flex-wrap gap-x-4 gap-y-1.5">
-                                    {sources.map(source => (
+                                <div className="flex max-h-48 flex-wrap gap-x-4 gap-y-1.5 overflow-y-auto">
+                                    {visibleSources.items.map(source => (
                                         <label key={source.id} className="flex items-center gap-1.5 text-xs text-muted">
                                             <input
                                                 type="checkbox"
@@ -240,6 +308,11 @@ export default function Import({ onImported }: { onImported: () => void }) {
                                         </label>
                                     ))}
                                 </div>
+                                {visibleSources.total > visibleSources.items.length && (
+                                    <p className="mt-1.5 text-[11px] text-faint">
+                                        {visibleSources.items.length} / {visibleSources.total}
+                                    </p>
+                                )}
                             </div>
                         </div>
                     )}

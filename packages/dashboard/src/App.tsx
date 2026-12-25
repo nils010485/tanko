@@ -4,7 +4,7 @@
  * reloads and can be shared.
  */
 import type { AuthUserDto, BootstrapDto } from '@tanko/shared';
-import { type ComponentType, useEffect, useState } from 'react';
+import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
     IconActivity,
@@ -19,19 +19,21 @@ import {
     IconSettings,
     IconTasks
 } from './components/icons.js';
+import { Spinner } from './components/ui.js';
 import { useI18n } from './i18n/index.js';
 import { api, getBootstrap, onUnauthorized, resetBootToken } from './lib/api.js';
 import { useLiveState } from './lib/live.js';
 import { useHashRoute, useHashSeriesId } from './lib/router.js';
-import Activity from './views/Activity.js';
-import Discover from './views/Discover.js';
-import Downloads from './views/Downloads.js';
-import Import from './views/Import.js';
 import Library from './views/Library.js';
-import Series from './views/Series.js';
-import Settings from './views/Settings.js';
-import Sources from './views/Sources.js';
-import Tasks from './views/Tasks.js';
+
+const Activity = lazy(() => import('./views/Activity.js'));
+const Discover = lazy(() => import('./views/Discover.js'));
+const Downloads = lazy(() => import('./views/Downloads.js'));
+const Import = lazy(() => import('./views/Import.js'));
+const Series = lazy(() => import('./views/Series.js'));
+const Settings = lazy(() => import('./views/Settings.js'));
+const Sources = lazy(() => import('./views/Sources.js'));
+const Tasks = lazy(() => import('./views/Tasks.js'));
 
 type Tab = 'discover' | 'library' | 'downloads' | 'import' | 'sources' | 'tasks' | 'settings' | 'activity';
 
@@ -131,7 +133,7 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
     // becomes true 3s after mount: the offline banner may then show when the WS is down
     const [offlineReady, setOfflineReady] = useState(false);
 
-    const totalNew = live.library.reduce((sum, entry) => sum + entry.newCount, 0);
+    const totalNew = useMemo(() => live.library.reduce((sum, entry) => sum + entry.newCount, 0), [live.library]);
     const activeLabel = t(`nav.${tab}`);
 
     useEffect(() => {
@@ -153,10 +155,16 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
         return () => document.removeEventListener('keydown', onKey);
     }, [navOpen]);
 
-    const navigate = (next: Tab) => {
-        setTab(next);
-        setNavOpen(false);
-    };
+    const navigate = useCallback(
+        (next: Tab) => {
+            setTab(next);
+            setNavOpen(false);
+        },
+        [setTab]
+    );
+
+    const clearFocusFilter = useCallback(() => setLibraryFocusFilter(null), []);
+    const closeSeries = useCallback(() => navigateSeries(null), [navigateSeries]);
 
     const connectionDot = (
         <span className="relative flex h-2 w-2" title={live.connected ? t('app.connected') : t('app.connecting')}>
@@ -172,8 +180,8 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
                 <span
                     key={totalNew}
                     onClick={event => {
-                        // no bubbling to the tab button: the badge only arms the "new" filter
                         event.stopPropagation();
+                        navigate('library');
                         setLibraryFocusFilter('new');
                     }}
                     title={t('app.focusNewChapters')}
@@ -310,46 +318,47 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
 
                 <main className="min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
                     <div key={tab} className="mx-auto max-w-5xl animate-fade-in">
-                        {tab === 'discover' && (
-                            <Discover onAddedToLibrary={live.refreshLibrary} onOpenSeries={navigateSeries} sourcesVersion={live.sourcesVersion} />
-                        )}
-                        {tab === 'library' && seriesId === null && (
-                            <Library
-                                library={live.library}
-                                loaded={live.libraryLoaded}
-                                libraryError={live.libraryError}
-                                refreshLibrary={live.refreshLibrary}
-                                focusFilter={libraryFocusFilter}
-                                onFocusFilterDone={() => setLibraryFocusFilter(null)}
-                                onOpenSeries={navigateSeries}
-                                onNavigateTab={navigate}
-                            />
-                        )}
-                        {tab === 'library' && seriesId !== null && (
-                            <Series
-                                entryId={seriesId}
-                                library={live.library}
-                                libraryLoaded={live.libraryLoaded}
-                                libraryError={live.libraryError}
-                                onBack={() => navigateSeries(null)}
-                                refreshLibrary={live.refreshLibrary}
-                            />
-                        )}
-                        {tab === 'downloads' && (
-                            <Downloads
-                                library={live.library}
-                                onOpenSeries={navigateSeries}
-                                downloadsVersion={live.downloadsVersion}
-                                queueStatus={live.queueStatus}
-                            />
-                        )}
-                        {tab === 'import' && <Import onImported={live.refreshLibrary} />}
-                        {tab === 'sources' && <Sources sourcesVersion={live.sourcesVersion} />}
-                        {tab === 'tasks' && <Tasks schedule={live.schedule} library={live.library} />}
-                        {tab === 'activity' && (
-                            <Activity logs={live.logs} library={live.library} onOpenSeries={navigateSeries} refreshLibrary={live.refreshLibrary} />
-                        )}
-                        {tab === 'settings' && <Settings />}
+                        <Suspense
+                            fallback={
+                                <div className="flex items-center justify-center py-20 text-faint">
+                                    <Spinner />
+                                </div>
+                            }
+                        >
+                            {tab === 'discover' && (
+                                <Discover onAddedToLibrary={live.refreshLibrary} onOpenSeries={navigateSeries} sourcesVersion={live.sourcesVersion} />
+                            )}
+                            {tab === 'library' && seriesId === null && (
+                                <Library
+                                    library={live.library}
+                                    loaded={live.libraryLoaded}
+                                    libraryError={live.libraryError}
+                                    refreshLibrary={live.refreshLibrary}
+                                    focusFilter={libraryFocusFilter}
+                                    onFocusFilterDone={clearFocusFilter}
+                                    onOpenSeries={navigateSeries}
+                                    onNavigateTab={navigate}
+                                />
+                            )}
+                            {tab === 'library' && seriesId !== null && (
+                                <Series
+                                    entryId={seriesId}
+                                    library={live.library}
+                                    libraryLoaded={live.libraryLoaded}
+                                    libraryError={live.libraryError}
+                                    onBack={closeSeries}
+                                    refreshLibrary={live.refreshLibrary}
+                                />
+                            )}
+                            {tab === 'downloads' && <Downloads library={live.library} onOpenSeries={navigateSeries} queueStatus={live.queueStatus} />}
+                            {tab === 'import' && <Import onImported={live.refreshLibrary} />}
+                            {tab === 'sources' && <Sources sourcesVersion={live.sourcesVersion} />}
+                            {tab === 'tasks' && <Tasks schedule={live.schedule} library={live.library} />}
+                            {tab === 'activity' && (
+                                <Activity logs={live.logs} library={live.library} onOpenSeries={navigateSeries} refreshLibrary={live.refreshLibrary} />
+                            )}
+                            {tab === 'settings' && <Settings />}
+                        </Suspense>
                     </div>
                 </main>
             </div>

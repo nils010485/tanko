@@ -16,11 +16,44 @@ const MANGA_LIST_TTL_SECONDS = 24 * 3600;
 const CHAPTERS_TTL_SECONDS = 30 * 60;
 const SEARCH_TTL_SECONDS = 10 * 60;
 
+function canonicalLanguageKey(languages?: string[]): string {
+    if (!languages?.length) {
+        return 'all';
+    }
+    return [...new Set(languages)].sort().join(',');
+}
+
+const lowerTitlesCache = new WeakMap<MangaInfo[], string[]>();
+function lowerTitlesOf(list: MangaInfo[]): string[] {
+    let cached = lowerTitlesCache.get(list);
+    if (!cached) {
+        cached = list.map(manga => manga.title.toLowerCase());
+        lowerTitlesCache.set(list, cached);
+    }
+    return cached;
+}
+
 export class CachedSourceAdapter implements SourceAdapter {
+    private readonly inflight = new Map<string, Promise<unknown>>();
+
     constructor(
         private readonly inner: SourceAdapter,
         private readonly cache: CacheStore
     ) {}
+
+    private _singleflight<T>(key: string, loader: () => Promise<T>): Promise<T> {
+        const existing = this.inflight.get(key) as Promise<T> | undefined;
+        if (existing) {
+            return existing;
+        }
+        const pending = loader().finally(() => {
+            if (this.inflight.get(key) === pending) {
+                this.inflight.delete(key);
+            }
+        });
+        this.inflight.set(key, pending);
+        return pending;
+    }
 
     get id(): string {
         return this.inner.id;
@@ -52,49 +85,71 @@ export class CachedSourceAdapter implements SourceAdapter {
         // cache, but results are cached shortly so global search re-runs hit
         // the cache instead of the endpoint (rate limits)
         if (this.inner.kind === 'native') {
-            const langKey = options?.languages?.length ? options.languages.join(',') : 'all';
+            const langKey = canonicalLanguageKey(options?.languages);
             const key = `src:search:${this.id}:${langKey}:${createHash('sha1').update(needle).digest('hex')}`;
             const cached = await this.cache.get<MangaInfo[]>(key);
             if (cached) {
                 return cached;
             }
-            const results = await this.inner.searchMangas(query, options);
-            // like the list cache: never cache an empty (likely failed) result
-            if (results.length > 0) {
-                await this.cache.set(key, results, SEARCH_TTL_SECONDS);
-            }
-            return results;
+            return this._singleflight(key, async () => {
+                const again = await this.cache.get<MangaInfo[]>(key);
+                if (again) {
+                    return again;
+                }
+                const results = await this.inner.searchMangas(query, options);
+                if (results.length > 0) {
+                    await this.cache.set(key, results, SEARCH_TTL_SECONDS);
+                }
+                return results;
+            });
         }
         const key = `src:mangas:${this.id}`;
         let list = await this.cache.get<MangaInfo[]>(key);
         if (!list) {
-            // empty query = full list for legacy adapters
-            list = await this.inner.searchMangas('');
-            // never cache an empty list (anti-bot / transient failure would
-            // otherwise poison the cache for 24h)
-            if (list.length > 0) {
-                await this.cache.set(key, list, MANGA_LIST_TTL_SECONDS);
-            }
+            list = await this._singleflight(key, async () => {
+                const again = await this.cache.get<MangaInfo[]>(key);
+                if (again) {
+                    return again;
+                }
+                const fetched = await this.inner.searchMangas('');
+                if (fetched.length > 0) {
+                    await this.cache.set(key, fetched, MANGA_LIST_TTL_SECONDS);
+                }
+                return fetched;
+            });
         }
         if (!needle) {
             return list;
         }
-        return list.filter(manga => manga.title.toLowerCase().includes(needle));
+        const titles = lowerTitlesOf(list);
+        const matches: MangaInfo[] = [];
+        for (let i = 0; i < list.length; i++) {
+            if (titles[i].includes(needle)) {
+                matches.push(list[i]);
+            }
+        }
+        return matches;
     }
 
     async getChapters(manga: MangaInfo, options?: ChapterOptions): Promise<ChapterInfo[]> {
         // language filtering changes the fetch, so it belongs to the cache key
-        const langKey = options?.languages?.length ? options.languages.join(',') : 'all';
+        const langKey = canonicalLanguageKey(options?.languages);
         const key = `src:chapters:${this.id}:${manga.id}:${langKey}`;
         const cached = await this.cache.get<ChapterInfo[]>(key);
         if (cached) {
             return cached;
         }
-        const chapters = await this.inner.getChapters(manga, options);
-        if (chapters.length > 0) {
-            await this.cache.set(key, chapters, CHAPTERS_TTL_SECONDS);
-        }
-        return chapters;
+        return this._singleflight(key, async () => {
+            const again = await this.cache.get<ChapterInfo[]>(key);
+            if (again) {
+                return again;
+            }
+            const chapters = await this.inner.getChapters(manga, options);
+            if (chapters.length > 0) {
+                await this.cache.set(key, chapters, CHAPTERS_TTL_SECONDS);
+            }
+            return chapters;
+        });
     }
 
     getPages(manga: MangaInfo, chapter: ChapterInfo): Promise<PageList> {

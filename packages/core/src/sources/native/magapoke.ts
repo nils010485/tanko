@@ -126,15 +126,16 @@ export class MagaPokeConnector implements SourceAdapter {
         }
         const numericId = String(Number(titleId));
         const xml = await this._getText(`${RSS_CDN}/static/rss/${numericId}/feed.xml`);
-        const document = parseDocument(xml);
         const chapters: ChapterInfo[] = [];
-        for (const item of [...document.querySelectorAll('item')]) {
-            const link = item.querySelector('link')?.textContent?.trim() || '';
+        for (const match of xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+            const block = match[1];
+            const link = block.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i)?.[1]?.trim() || '';
             const episodeId = link.match(/\/episode\/(\d+)/)?.[1];
             if (!episodeId) {
                 continue;
             }
-            const title = item.querySelector('title')?.textContent?.replace(/\s+/g, ' ').trim() || `Episode ${episodeId}`;
+            const rawTitle = block.match(/<title\b[^>]*>(?:<!\[CDATA\[([\s\S]*?)\]\]>|([\s\S]*?))<\/title>/i);
+            const title = (rawTitle?.[1] ?? rawTitle?.[2] ?? '').replace(/\s+/g, ' ').trim() || `Episode ${episodeId}`;
             const url = `${SITE}/title/${titleId}/episode/${episodeId}`;
             chapters.push({ id: episodeId, title, url });
         }
@@ -157,6 +158,7 @@ export class MagaPokeConnector implements SourceAdapter {
             }
         });
         if (!response.ok) {
+            await response.body?.cancel().catch(() => undefined);
             throw new SourceError(`HTTP ${response.status} sur le viewer API ${this.label}`, this.id);
         }
         let payload: ViewerResponse;

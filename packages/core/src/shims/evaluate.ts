@@ -17,7 +17,7 @@ import { fork } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type EvalOutcome, type EvalPayload, type FetchVia, runPageEvaluation, type WireRequest, type WireResponse } from './evaluate-child.js';
+import { type EvalOutcome, type EvalPayload, runPageEvaluation, type WireRequest, type WireResponse } from './evaluate-child.js';
 
 const CHILD_ENTRY = fileURLToPath(new URL('./evaluate-child.js', import.meta.url));
 /** Grace beyond the caller's timeout before the child is SIGKILLed. */
@@ -54,7 +54,12 @@ type ChildToParent = { type: 'ready' } | { type: 'fetch'; reqId: number; request
  * walking up to the topmost package.json - npm workspaces put node_modules
  * there.
  */
+let cachedDependencyRoot: string | undefined;
+
 export function dependencyRoot(): string {
+    if (cachedDependencyRoot !== undefined) {
+        return cachedDependencyRoot;
+    }
     let dir = path.dirname(CHILD_ENTRY);
     let top = dir;
     for (let hop = 0; hop < 10; hop++) {
@@ -63,6 +68,7 @@ export function dependencyRoot(): string {
             try {
                 const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { workspaces?: unknown };
                 if (pkg.workspaces) {
+                    cachedDependencyRoot = dir;
                     return dir;
                 }
             } catch {
@@ -75,6 +81,7 @@ export function dependencyRoot(): string {
         }
         dir = parent;
     }
+    cachedDependencyRoot = top;
     return top;
 }
 
@@ -90,9 +97,12 @@ function currentMode(): ChildMode {
 }
 
 /** Run one evaluation: hardened child > plain child > fail closed. */
-export async function evaluateIsolated(payload: EvalPayload, fetchVia: FetchVia): Promise<unknown> {
+export async function evaluateIsolated(
+    payload: EvalPayload,
+    fetchVia: (request: WireRequest, signal?: AbortSignal) => Promise<WireResponse>
+): Promise<unknown> {
     if (process.env[INPROCESS_ENV] === '1') {
-        return unwrap(await runPageEvaluation(payload, fetchVia));
+        return unwrap(await runPageEvaluation(payload, request => fetchVia(request)));
     }
     const mode = currentMode();
     if (mode === 'unavailable') {
@@ -111,11 +121,16 @@ export async function evaluateIsolated(payload: EvalPayload, fetchVia: FetchVia)
     }
 }
 
-async function withChild(payload: EvalPayload, fetchVia: FetchVia, hardened: boolean): Promise<EvalOutcome> {
+async function withChild(
+    payload: EvalPayload,
+    fetchVia: (request: WireRequest, signal?: AbortSignal) => Promise<WireResponse>,
+    hardened: boolean
+): Promise<EvalOutcome> {
     const execArgv = hardened ? ['--permission', `--allow-fs-read=${dependencyRoot()}`] : [];
     const child = fork(CHILD_ENTRY, { serialization: 'advanced', env: { TANKO_EVAL_CHILD: '1' }, execArgv, stdio: 'ignore' });
     child.unref(); // the kill timer below owns the lifecycle, not the loop
 
+    const childAbort = new AbortController();
     let settled = false;
     let gotReady = false;
     let timedOut = false;
@@ -126,7 +141,13 @@ async function withChild(payload: EvalPayload, fetchVia: FetchVia, hardened: boo
     const finish = (outcome: EvalOutcome) => {
         if (!settled) {
             settled = true;
+            childAbort.abort(new Error('evaluation ended'));
             settle(outcome);
+        }
+    };
+    const reply = (message: ParentToChild) => {
+        if (child.connected !== false) {
+            child.send(message, () => undefined);
         }
     };
 
@@ -138,9 +159,9 @@ async function withChild(payload: EvalPayload, fetchVia: FetchVia, hardened: boo
         }
         if (message.type === 'fetch') {
             const reqId = message.reqId;
-            fetchVia(message.request)
-                .then(response => child.send({ type: 'fetch-result', reqId, response } satisfies ParentToChild))
-                .catch((error: unknown) => child.send({ type: 'fetch-error', reqId, message: String(error) } satisfies ParentToChild));
+            fetchVia(message.request, childAbort.signal)
+                .then(response => reply({ type: 'fetch-result', reqId, response }))
+                .catch((error: unknown) => reply({ type: 'fetch-error', reqId, message: String(error) }));
             return;
         }
         if (message.type === 'result') {
@@ -162,16 +183,18 @@ async function withChild(payload: EvalPayload, fetchVia: FetchVia, hardened: boo
 
     const killTimer = setTimeout(() => {
         timedOut = true;
+        childAbort.abort(new Error('script evaluation timed out'));
         child.kill('SIGKILL');
         finish({ ok: false, error: 'script evaluation timed out' });
     }, payload.timeoutMs + KILL_GRACE_MS);
     killTimer.unref?.();
 
-    child.send({ type: 'evaluate', payload } satisfies ParentToChild);
+    reply({ type: 'evaluate', payload });
     try {
         return await outcomePromise;
     } finally {
         clearTimeout(killTimer);
+        childAbort.abort(new Error('evaluation finished'));
         child.kill('SIGKILL'); // one evaluation per process, always
     }
 }

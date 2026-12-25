@@ -99,11 +99,12 @@ export async function checkForNewChapters(ctx: StoreContext, entryId: number): P
             return number !== null && byNumber.has(number);
         }).length;
         const reidentified = unknown.length >= 6 && matched >= unknown.length * 0.9;
-        const absorb = ctx.db.db.prepare('UPDATE library_chapters SET chapter_id = ?, title = ?, language = ? WHERE entry_id = ? AND id = ?');
+        const absorb = ctx.db.prepare('UPDATE library_chapters SET chapter_id = ?, title = ?, language = ? WHERE entry_id = ? AND id = ?');
         const absorbJobs = jobsTableExists(ctx)
-            ? ctx.db.db.prepare('UPDATE download_jobs SET chapter_id = ? WHERE entry_id = ? AND chapter_id = ?')
+            ? ctx.db.prepare('UPDATE OR IGNORE download_jobs SET chapter_id = ? WHERE entry_id = ? AND chapter_id = ?')
             : undefined;
-        const absorbHistory = ctx.db.db.prepare('UPDATE chapter_history SET chapter_id = ? WHERE entry_id = ? AND chapter_id = ?');
+        const dropSupersededJobs = jobsTableExists(ctx) ? ctx.db.prepare('DELETE FROM download_jobs WHERE entry_id = ? AND chapter_id = ?') : undefined;
+        const absorbHistory = ctx.db.prepare('UPDATE chapter_history SET chapter_id = ? WHERE entry_id = ? AND chapter_id = ?');
         let usableSeen = 0;
         for (const chapter of chapters) {
             if (!chapterAllowed(chapter.language, preferred)) {
@@ -115,7 +116,13 @@ export async function checkForNewChapters(ctx: StoreContext, entryId: number): P
                 const candidate = byNumber.get(number);
                 if (candidate && (candidate.chapter_id.startsWith('local:') || reidentified)) {
                     absorb.run(chapter.id, chapter.title, chapter.language || null, entryId, candidate.id);
-                    absorbJobs?.run(chapter.id, entryId, candidate.chapter_id);
+                    known.add(chapter.id);
+                    if (absorbJobs) {
+                        absorbJobs.run(chapter.id, entryId, candidate.chapter_id);
+                        if (candidate.chapter_id !== chapter.id) {
+                            dropSupersededJobs?.run(entryId, candidate.chapter_id);
+                        }
+                    }
                     absorbHistory.run(chapter.id, entryId, candidate.chapter_id);
                     byNumber.delete(number);
                     continue;
@@ -186,10 +193,7 @@ export function enqueueNewChapters(ctx: StoreContext, entryId: number, queue: Do
     }
     const statuses = includeMissing ? "('new', 'missing', 'failed')" : "('new', 'failed')";
     const chapters = ctx.q.all<ChapterRow>(`SELECT * FROM library_chapters WHERE entry_id = ? AND status IN ${statuses} ORDER BY discovered_at ASC`, entryId);
-    const markQueued = () => {
-        ctx.db.db.prepare(`UPDATE library_chapters SET status = ?, prev_status = status WHERE entry_id = ? AND status IN ${statuses}`).run('queued', entryId);
-    };
-    return enqueueSelected(entry, chapters, queue, markQueued);
+    return enqueueSelected(entry, chapters, queue, queuedIds => markChaptersQueued(ctx, entryId, queuedIds, statuses));
 }
 
 /** Enqueue a specific set of chapters (used by the scheduler for the fresh diff only). */
@@ -204,14 +208,7 @@ export function enqueueChapters(ctx: StoreContext, entryId: number, chapterIds: 
         entryId,
         ...chapterIds
     );
-    const markQueued = () => {
-        ctx.db.db
-            .prepare(
-                `UPDATE library_chapters SET status = 'queued', prev_status = status WHERE entry_id = ? AND chapter_id IN (${placeholders}) AND status = 'new'`
-            )
-            .run(entryId, ...chapterIds);
-    };
-    return enqueueSelected(entry, chapters, queue, markQueued);
+    return enqueueSelected(entry, chapters, queue, queuedIds => markChaptersQueued(ctx, entryId, queuedIds, "('new')"));
 }
 
 /** Attach local files to an entry's chapters by number, and register the
@@ -220,63 +217,71 @@ export function enqueueChapters(ctx: StoreContext, entryId: number, chapterIds: 
  *  disk - they appear in the chapter list and the counts, and a later
  *  check absorbs them into the real source chapter. */
 export function registerLocalChapters(ctx: StoreContext, entryId: number, localByNumber: Map<number, string>): { attached: number; registered: number } {
-    const attached = markDownloadedByNumber(ctx, entryId, localByNumber);
-    const known = new Set<number>();
-    for (const chapter of listChapters(ctx, entryId)) {
-        const number = parseChapterNumber(chapter.title);
-        if (number !== null) {
+    return ctx.db.transaction(() => {
+        const attached = markDownloadedByNumber(ctx, entryId, localByNumber);
+        const known = new Set<number>();
+        for (const chapter of ctx.q.all<{ title: string }>('SELECT title FROM library_chapters WHERE entry_id = ?', entryId)) {
+            const number = parseChapterNumber(chapter.title);
+            if (number !== null) {
+                known.add(number);
+            }
+        }
+        const now = new Date().toISOString();
+        const insert = ctx.db.prepare(SQL_INSERT_CHAPTER_FULL);
+        let registered = 0;
+        for (const [number, localPath] of localByNumber) {
+            if (known.has(number)) {
+                continue;
+            }
+            const result = insert.run(entryId, `local:${number}`, path.basename(localPath).replace(/\.cbz$/i, ''), null, 'downloaded', localPath, now, now);
+            registered += Number(result.changes);
             known.add(number);
         }
-    }
-    const now = new Date().toISOString();
-    const insert = ctx.db.db.prepare(SQL_INSERT_CHAPTER_FULL);
-    let registered = 0;
-    for (const [number, localPath] of localByNumber) {
-        if (known.has(number)) {
-            continue;
-        }
-        const result = insert.run(entryId, `local:${number}`, path.basename(localPath).replace(/\.cbz$/i, ''), null, 'downloaded', localPath, now, now);
-        registered += Number(result.changes);
-        known.add(number);
-    }
-    return { attached, registered };
+        return { attached, registered };
+    });
 }
 
 /** Attach local files to an already-tracked entry's chapters by number
  *  (re-import of a series tracked elsewhere): each match not yet
  *  'downloaded' is marked with its file path. Returns the matched count. */
 export function markDownloadedByNumber(ctx: StoreContext, entryId: number, localByNumber: Map<number, string>): number {
-    const byNumber = new Map<number, { chapterId: string; status: string }>();
-    for (const chapter of listChapters(ctx, entryId)) {
-        const number = parseChapterNumber(chapter.title);
-        if (number !== null && !byNumber.has(number)) {
-            byNumber.set(number, { chapterId: chapter.chapterId, status: chapter.status });
+    return ctx.db.transaction(() => {
+        const byNumber = new Map<number, { chapterId: string; status: string }>();
+        const rows = ctx.q.all<{ chapter_id: string; title: string; status: string }>(
+            'SELECT chapter_id, title, status FROM library_chapters WHERE entry_id = ? ORDER BY discovered_at DESC, id DESC',
+            entryId
+        );
+        for (const chapter of rows) {
+            const number = parseChapterNumber(chapter.title);
+            if (number !== null && !byNumber.has(number)) {
+                byNumber.set(number, { chapterId: chapter.chapter_id, status: chapter.status });
+            }
         }
-    }
-    let matched = 0;
-    for (const [number, localPath] of localByNumber) {
-        const chapter = byNumber.get(number);
-        if (!chapter) {
-            continue;
+        let matched = 0;
+        for (const [number, localPath] of localByNumber) {
+            const chapter = byNumber.get(number);
+            if (!chapter) {
+                continue;
+            }
+            matched++;
+            if (chapter.status !== 'downloaded') {
+                markChapter(ctx, entryId, chapter.chapterId, 'downloaded', localPath, 'import');
+            }
         }
-        matched++;
-        if (chapter.status !== 'downloaded') {
-            markChapter(ctx, entryId, chapter.chapterId, 'downloaded', localPath, 'import');
-        }
-    }
-    return matched;
+        return matched;
+    });
 }
 
 /** Flag tracked chapters as queued after an ad-hoc enqueue (covers failed retries
  *  and the backlog marked 'missing' by a monitor-only follow). */
-export function markChaptersQueued(ctx: StoreContext, entryId: number, chapterIds: string[]): number {
+export function markChaptersQueued(ctx: StoreContext, entryId: number, chapterIds: string[], statuses = "('new', 'missing', 'failed', 'lost')"): number {
     if (chapterIds.length === 0) {
         return 0;
     }
     const placeholders = chapterIds.map(() => '?').join(', ');
     const result = ctx.db.db
         .prepare(
-            `UPDATE library_chapters SET status = 'queued', prev_status = status WHERE entry_id = ? AND chapter_id IN (${placeholders}) AND status IN ('new', 'missing', 'failed', 'lost')`
+            `UPDATE library_chapters SET status = 'queued', prev_status = status WHERE entry_id = ? AND chapter_id IN (${placeholders}) AND status IN ${statuses}`
         )
         .run(entryId, ...chapterIds);
     return Number(result.changes);
@@ -292,13 +297,18 @@ export function revertCancelledChapter(ctx: StoreContext, entryId: number, chapt
 /** Bulk variant of revertCancelledChapter for cleared queues: restores every
  *  listed chapter still stuck at 'queued' back to its pre-queue status. */
 export function revertClearedChapters(ctx: StoreContext, pairs: Array<{ entryId: number; chapterId: string }>): void {
-    const update = ctx.db.db.prepare(
-        `UPDATE library_chapters SET status = COALESCE(prev_status, 'new'), prev_status = NULL
-         WHERE entry_id = ? AND chapter_id = ? AND status = 'queued'`
-    );
-    for (const { entryId, chapterId } of pairs) {
-        update.run(entryId, chapterId);
+    if (pairs.length === 0) {
+        return;
     }
+    ctx.db.transaction(() => {
+        const update = ctx.db.prepare(
+            `UPDATE library_chapters SET status = COALESCE(prev_status, 'new'), prev_status = NULL
+             WHERE entry_id = ? AND chapter_id = ? AND status = 'queued'`
+        );
+        for (const { entryId, chapterId } of pairs) {
+            update.run(entryId, chapterId);
+        }
+    });
 }
 
 /** Called by the download queue / import / failover when a chapter changes.
@@ -394,15 +404,17 @@ export function listChapters(ctx: StoreContext, entryId: number): LibraryChapter
     }));
 }
 
-/** Queue the selected chapters and flip them to 'queued'; returns the queued count. */
-export function enqueueSelected(entry: EntryRow, chapters: ChapterRow[], queue: DownloadQueue, markQueued: () => void): number {
+export function enqueueSelected(entry: EntryRow, chapters: ChapterRow[], queue: DownloadQueue, markQueued: (queuedIds: string[]) => void): number {
     // the empty guard matters: queue.enqueue([]) would still trigger a scheduler tick
     if (chapters.length === 0) {
         return 0;
     }
-    queue.enqueue(chapters.map(chapter => toQueueItem(entry, chapter)));
-    markQueued();
-    return chapters.length;
+    const result = queue.enqueue(chapters.map(chapter => toQueueItem(entry, chapter)));
+    const queuedIds = result?.queuedIds ?? chapters.map(chapter => chapter.chapter_id);
+    if (queuedIds.length > 0) {
+        markQueued(queuedIds);
+    }
+    return queuedIds.length;
 }
 
 function toQueueItem(

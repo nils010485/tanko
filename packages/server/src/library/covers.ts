@@ -1,12 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import JSZip from 'jszip';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
 import sharp from 'sharp';
 import type { JobHandle, JobRunner } from '../activity/jobs.js';
 import type { Database } from '../db.js';
 import { listChapterEntries } from '../downloader/paths.js';
 import { parseChapterNumber } from '../import/scanner.js';
 import type { EventBus } from '../ws.js';
+
+sharp.cache(false);
+
+const inflateRaw = promisify(zlib.inflateRaw);
 
 const COVERS_KEY = 'first-chapter-covers';
 const COVER_WIDTH = 400;
@@ -65,17 +70,27 @@ export class CoverService {
     }
 
     getCover(entryId: number): Buffer | undefined {
-        const row = this.opts.db.db.prepare('SELECT data FROM library_covers WHERE entry_id = ?').get(entryId) as { data: Uint8Array } | undefined;
-        return row ? Buffer.from(row.data) : undefined;
+        const row = this.opts.db.prepare('SELECT data FROM library_covers WHERE entry_id = ?').get(entryId) as { data: Uint8Array } | undefined;
+        return row ? Buffer.from(row.data.buffer, row.data.byteOffset, row.data.byteLength) : undefined;
+    }
+
+    getCoverWithMeta(entryId: number): { data: Buffer; updatedAt: string } | undefined {
+        const row = this.opts.db.prepare('SELECT data, updated_at FROM library_covers WHERE entry_id = ?').get(entryId) as
+            | { data: Uint8Array; updated_at: string }
+            | undefined;
+        if (!row) {
+            return undefined;
+        }
+        return { data: Buffer.from(row.data.buffer, row.data.byteOffset, row.data.byteLength), updatedAt: row.updated_at };
     }
 
     hasCover(entryId: number): boolean {
-        return this.opts.db.db.prepare('SELECT 1 FROM library_covers WHERE entry_id = ?').get(entryId) !== undefined;
+        return this.opts.db.prepare('SELECT 1 FROM library_covers WHERE entry_id = ?').get(entryId) !== undefined;
     }
 
     /** Entry ids that currently have a cached cover (library list decoration). */
     coveredEntryIds(): Set<number> {
-        const rows = this.opts.db.db.prepare('SELECT entry_id FROM library_covers').all() as Array<{ entry_id: number }>;
+        const rows = this.opts.db.prepare('SELECT entry_id FROM library_covers').all() as Array<{ entry_id: number }>;
         return new Set(rows.map(row => row.entry_id));
     }
 
@@ -84,8 +99,7 @@ export class CoverService {
         this.opts.db.db.exec('DELETE FROM library_covers');
     }
 
-    /** Abort an in-flight regeneration loop without wiping the cache (cancel from the Activity tab). */
-    private abort(): void {
+    abort(): void {
         this.generation++;
     }
 
@@ -127,7 +141,7 @@ export class CoverService {
                     break;
                 }
                 try {
-                    const generated = await this.generateForEntry(entry.id);
+                    const generated = await this.generateForEntry(entry.id, generation);
                     if (generated) {
                         this.counters.done++;
                     } else {
@@ -170,15 +184,31 @@ export class CoverService {
      * fallback for entries the database knows nothing about. Resolves false
      * when no readable page exists (skipped).
      */
-    async generateForEntry(entryId: number): Promise<boolean> {
-        const registered = this.opts.db.db
+    async generateForEntry(entryId: number, expectedGeneration = this.generation): Promise<boolean> {
+        const registered = this.opts.db
             .prepare("SELECT title, path FROM library_chapters WHERE entry_id = ? AND status = 'downloaded' AND path IS NOT NULL")
             .all(entryId) as Array<{ title: string; path: string }>;
         registered.sort((a, b) => byChapterNumber(a.title, b.title));
-        const candidates = [...registered.map(chapter => chapter.path), ...this.diskChapters(entryId)];
-        for (const chapterPath of candidates) {
+        const tried = new Set<string>();
+        for (const chapter of registered) {
+            if (expectedGeneration !== this.generation) {
+                return false;
+            }
+            tried.add(chapter.path);
+            const page = await this.firstPage(chapter.path);
+            if (page && (await this.storeCover(entryId, page, expectedGeneration))) {
+                return true;
+            }
+        }
+        for (const chapterPath of this.diskChapters(entryId)) {
+            if (expectedGeneration !== this.generation) {
+                return false;
+            }
+            if (tried.has(chapterPath)) {
+                continue;
+            }
             const page = await this.firstPage(chapterPath);
-            if (page && (await this.storeCover(entryId, page))) {
+            if (page && (await this.storeCover(entryId, page, expectedGeneration))) {
                 return true;
             }
         }
@@ -197,7 +227,7 @@ export class CoverService {
     }
 
     /** Convert a first page to WebP and persist it (false when unusable). */
-    private async storeCover(entryId: number, page: Buffer): Promise<boolean> {
+    private async storeCover(entryId: number, page: Buffer, expectedGeneration: number): Promise<boolean> {
         if (page.byteLength > MAX_SOURCE_BYTES) {
             return false;
         }
@@ -216,7 +246,10 @@ export class CoverService {
                 )
                 .webp({ quality: COVER_QUALITY })
                 .toBuffer();
-            this.opts.db.db
+            if (expectedGeneration !== this.generation) {
+                return false;
+            }
+            this.opts.db
                 .prepare(
                     'INSERT INTO library_covers (entry_id, data, updated_at) VALUES (?, ?, ?) ON CONFLICT(entry_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at'
                 )
@@ -228,50 +261,33 @@ export class CoverService {
         }
     }
 
-    /**
-     * First page of a downloaded chapter: either the first image inside the
-     * CBZ archive or the first image file of the chapter folder.
-     */
     private async firstPage(chapterPath: string): Promise<Buffer | null> {
         let stat: fs.Stats;
         try {
-            stat = fs.statSync(chapterPath);
+            stat = await fs.promises.stat(chapterPath);
         } catch {
             return null; // file moved/deleted since the download
         }
-        if (stat.size > MAX_SOURCE_BYTES) {
-            return null;
-        }
         if (stat.isFile() && chapterPath.toLowerCase().endsWith('.cbz')) {
-            const zip = await JSZip.loadAsync(await fs.promises.readFile(chapterPath));
-            const names = Object.values(zip.files)
-                .filter(entry => !entry.dir && IMAGE_EXTENSIONS.has(extension(entry.name)))
-                .map(entry => entry.name)
-                .sort(naturalCompare);
-            const first = names[0];
-            if (!first) {
-                return null;
-            }
-            const entry = zip.files[first];
-            if (!entry) {
-                return null;
-            }
-            const declaredSize = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
-            if (typeof declaredSize === 'number' && declaredSize > MAX_SOURCE_BYTES) {
-                return null;
-            }
-            return entry.async('nodebuffer');
+            return extractFirstCbzImage(chapterPath, stat.size);
         }
         if (stat.isDirectory()) {
-            const files = fs
-                .readdirSync(chapterPath)
-                .filter(name => IMAGE_EXTENSIONS.has(extension(name)))
-                .sort(naturalCompare);
-            const first = files[0];
+            let entries: string[];
+            try {
+                entries = await fs.promises.readdir(chapterPath);
+            } catch {
+                return null;
+            }
+            const first = entries.filter(name => IMAGE_EXTENSIONS.has(extension(name))).sort(naturalCompare)[0];
             if (!first) {
                 return null;
             }
-            return fs.promises.readFile(path.join(chapterPath, first));
+            const filePath = path.join(chapterPath, first);
+            const fileStat = await fs.promises.stat(filePath).catch(() => null);
+            if (!fileStat?.isFile() || fileStat.size > MAX_SOURCE_BYTES) {
+                return null;
+            }
+            return fs.promises.readFile(filePath);
         }
         return null;
     }
@@ -288,4 +304,89 @@ function extension(name: string): string {
 /** Numeric-aware chapter ordering: parsed number first (unparsable last), then natural compare. */
 function byChapterNumber(a: string, b: string): number {
     return (parseChapterNumber(a) ?? Number.MAX_SAFE_INTEGER) - (parseChapterNumber(b) ?? Number.MAX_SAFE_INTEGER) || naturalCompare(a, b);
+}
+
+async function extractFirstCbzImage(filePath: string, fileSize: number): Promise<Buffer | null> {
+    if (fileSize < 22) {
+        return null;
+    }
+    const fh = await fs.promises.open(filePath, 'r');
+    try {
+        const tailLen = Math.min(fileSize, 22 + 0xffff);
+        const tail = Buffer.allocUnsafe(tailLen);
+        await fh.read(tail, 0, tailLen, fileSize - tailLen);
+        let dirOffset = -1;
+        let dirSize = -1;
+        for (let pos = tailLen - 22; pos >= 0; pos--) {
+            if (tail.readUInt32LE(pos) === 0x06054b50 && tail.readUInt16LE(pos + 20) === tailLen - pos - 22) {
+                dirSize = tail.readUInt32LE(pos + 12);
+                dirOffset = tail.readUInt32LE(pos + 16);
+                break;
+            }
+        }
+        if (dirOffset < 0 || dirSize <= 0 || dirOffset + dirSize > fileSize || dirSize > 16 * 1024 * 1024) {
+            return null;
+        }
+        const directory = Buffer.allocUnsafe(dirSize);
+        await fh.read(directory, 0, dirSize, dirOffset);
+        interface ZipImageEntry {
+            name: string;
+            method: number;
+            compressedSize: number;
+            uncompressedSize: number;
+            localHeaderOffset: number;
+        }
+        const candidates: ZipImageEntry[] = [];
+        let pos = 0;
+        while (pos + 46 <= dirSize) {
+            if (directory.readUInt32LE(pos) !== 0x02014b50) {
+                return null;
+            }
+            const method = directory.readUInt16LE(pos + 10);
+            const compressedSize = directory.readUInt32LE(pos + 20);
+            const uncompressedSize = directory.readUInt32LE(pos + 24);
+            const nameLen = directory.readUInt16LE(pos + 28);
+            const extraLen = directory.readUInt16LE(pos + 30);
+            const commentLen = directory.readUInt16LE(pos + 32);
+            const localHeaderOffset = directory.readUInt32LE(pos + 42);
+            const name = directory.toString('utf8', pos + 46, pos + 46 + nameLen);
+            pos += 46 + nameLen + extraLen + commentLen;
+            if (!name.endsWith('/') && IMAGE_EXTENSIONS.has(extension(name))) {
+                candidates.push({ name, method, compressedSize, uncompressedSize, localHeaderOffset });
+            }
+        }
+        if (candidates.length === 0) {
+            return null;
+        }
+        candidates.sort((a, b) => naturalCompare(a.name, b.name));
+        const chosen = candidates[0];
+        if (chosen.uncompressedSize > MAX_SOURCE_BYTES || chosen.compressedSize > MAX_SOURCE_BYTES) {
+            return null;
+        }
+        const localHeader = Buffer.allocUnsafe(30);
+        await fh.read(localHeader, 0, 30, chosen.localHeaderOffset);
+        if (localHeader.readUInt32LE(0) !== 0x04034b50) {
+            return null;
+        }
+        const localNameLen = localHeader.readUInt16LE(26);
+        const localExtraLen = localHeader.readUInt16LE(28);
+        const dataOffset = chosen.localHeaderOffset + 30 + localNameLen + localExtraLen;
+        if (dataOffset + chosen.compressedSize > fileSize) {
+            return null;
+        }
+        const raw = Buffer.allocUnsafe(chosen.compressedSize);
+        await fh.read(raw, 0, chosen.compressedSize, dataOffset);
+        if (chosen.method === 0) {
+            return raw;
+        }
+        if (chosen.method === 8) {
+            const inflated = await inflateRaw(raw, { maxOutputLength: MAX_SOURCE_BYTES });
+            return inflated;
+        }
+        return null;
+    } catch {
+        return null;
+    } finally {
+        await fh.close().catch(() => undefined);
+    }
 }
