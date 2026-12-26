@@ -39,7 +39,7 @@ Tanko prefers native connectors when both implementations cover a site. Health c
 
 ## Single sign-on
 
-The wizard's **Access** step shows whether OIDC is active. **Show OIDC setup instructions** helps you prepare environment variables and a callback URL. It does not activate SSO. OIDC is managed by the **server environment**. Both `OIDC_ISSUER` and `OIDC_CLIENT_ID` are required to enable it. If either is missing, Tanko does not require OIDC sign-in.
+The wizard's **Access** step shows whether OIDC is active. Follow **More details on GitHub** for configuration instructions. OIDC is managed by the **server environment**. Both `OIDC_ISSUER` and `OIDC_CLIENT_ID` are required to enable it. If either is missing, Tanko does not require OIDC sign-in.
 
 1. Register an authorization-code client with your provider. For a public URL of `https://tanko.example.org`, register `https://tanko.example.org/auth/callback` as the redirect URI.
 2. Set `OIDC_PUBLIC_URL` to the external origin, `OIDC_ISSUER` to the provider's issuer URL and `OIDC_CLIENT_ID` to the registered ID. For a confidential client, inject `OIDC_CLIENT_SECRET` through the deployment environment. Never commit secrets.

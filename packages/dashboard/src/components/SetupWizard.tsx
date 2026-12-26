@@ -1,9 +1,11 @@
 import type { AppSettingsResponseDto, QueueSettingsDto, ScheduleSettingsDto } from '@tanko/shared';
+import { ExternalLink } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { LANGUAGES, useI18n, useTranslation } from '../i18n/index.js';
 import { api } from '../lib/api.js';
 import { SetupKitsune } from './SetupKitsune.js';
 import { SetupSources } from './SetupSources.js';
+import { Toggle } from './ui.js';
 import './SetupWizard.css';
 
 interface Props {
@@ -19,17 +21,6 @@ type Draft = Pick<AppSettingsResponseDto, 'uiLanguage' | 'preferredLanguages' | 
 const languages = ['En', 'Fr', 'Es', 'Pt', 'Tr', 'It', 'De', 'Ru', 'Ja', 'Ko', 'Zh'] as const;
 const review = 5;
 
-function safeUrl(value: string) {
-    if (!/^https:\/\/[a-zA-Z0-9._:/%~-]+$/.test(value)) return null;
-    try {
-        const url = new URL(value);
-        if (url.href !== value && url.href !== `${value}/`) return null;
-        return value.replace(/\/+$/, '');
-    } catch {
-        return null;
-    }
-}
-
 export default function SetupWizard({ onClose, authEnabled, firstRun }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
     const focusStep = useCallback((heading: HTMLHeadingElement | null) => {
@@ -43,10 +34,6 @@ export default function SetupWizard({ onClose, authEnabled, firstRun }: Props) {
     const [step, setStep] = useState(0);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<'setup.saveError' | 'setup.skipError'>();
-    const [guide, setGuide] = useState(false);
-    const [issuer, setIssuer] = useState('');
-    const [client, setClient] = useState('');
-    const [publicUrl, setPublicUrl] = useState('');
     const { language } = useI18n();
     const locale = draft?.uiLanguage ?? language;
     const t = useTranslation(locale);
@@ -126,10 +113,6 @@ export default function SetupWizard({ onClose, authEnabled, firstRun }: Props) {
         }
     }
 
-    const url = safeUrl(publicUrl);
-    const provider = safeUrl(issuer);
-    const valid = provider && url && /^https:\/\/[^/]+$/.test(url) && /^[a-zA-Z0-9._-]+$/.test(client);
-
     function fields(values: Draft) {
         const update = (patch: Partial<Draft>) => setDraft({ ...values, ...patch });
         const {
@@ -192,53 +175,14 @@ export default function SetupWizard({ onClose, authEnabled, firstRun }: Props) {
                 );
             case 1:
                 return (
-                    <>
-                        {!authEnabled && <p>{t('setup.warning')}</p>}
-                        <small>{t('setup.managed')}</small>
-                        <label>
-                            <input type="checkbox" checked={guide} onChange={e => setGuide(e.target.checked)} />
-                            {t('setup.guide')}
-                        </label>
-                        {guide && (
-                            <>
-                                <label>
-                                    {t('setup.issuer')}
-                                    <input
-                                        type="url"
-                                        required
-                                        value={issuer}
-                                        placeholder="https://auth.example.org"
-                                        onChange={e => setIssuer(e.target.value)}
-                                    />
-                                </label>
-                                <label>
-                                    {t('setup.client')}
-                                    <input required value={client} placeholder="tanko" onChange={e => setClient(e.target.value)} />
-                                </label>
-                                <label>
-                                    {t('setup.public')}
-                                    <input
-                                        type="url"
-                                        required
-                                        value={publicUrl}
-                                        placeholder="https://tanko.example.org"
-                                        onChange={e => setPublicUrl(e.target.value)}
-                                    />
-                                </label>
-                                {valid ? (
-                                    <>
-                                        <small>{t('setup.instructions')}</small>
-                                        <pre dir="ltr">{`OIDC_ISSUER=${provider}\nOIDC_CLIENT_ID=${client}\nOIDC_PUBLIC_URL=${url}`}</pre>
-                                        <small>
-                                            {t('setup.callback')}: <code>{url}/auth/callback</code>
-                                        </small>
-                                    </>
-                                ) : (
-                                    <small>{t('setup.invalid')}</small>
-                                )}
-                            </>
-                        )}
-                    </>
+                    <a
+                        className="setup-details"
+                        href="https://github.com/nils010485/tanko/blob/main/docs/setup.md#single-sign-on"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        {t('setup.details')} <ExternalLink size={15} aria-hidden="true" />
+                    </a>
                 );
             case 2:
                 return (
@@ -254,10 +198,7 @@ export default function SetupWizard({ onClose, authEnabled, firstRun }: Props) {
                             <SetupSources t={t} ids={ids} hideAdult={hideAdultSources} onChange={globalSearchSourceIds => update({ globalSearchSourceIds })} />
                         )}
                         {ids?.length === 0 && <small>{t('setup.pick')}</small>}
-                        <label>
-                            <input type="checkbox" checked={hideAdultSources} onChange={e => update({ hideAdultSources: e.target.checked })} />
-                            {t('settings.hideAdultSources')}
-                        </label>
+                        <Toggle checked={hideAdultSources} onChange={value => update({ hideAdultSources: value })} label={t('settings.hideAdultSources')} />
                         <small>{t(hideAdultSources ? 'settings.hideAdultSourcesWarning' : 'settings.hideAdultSourcesHint')}</small>
                     </>
                 );
@@ -300,10 +241,7 @@ export default function SetupWizard({ onClose, authEnabled, firstRun }: Props) {
                                 ))}
                             </select>
                         </label>
-                        <label>
-                            <input type="checkbox" checked={autoDownload} onChange={e => update({ autoDownload: e.target.checked })} />
-                            {t('setup.download')}
-                        </label>
+                        <Toggle checked={autoDownload} onChange={value => update({ autoDownload: value })} label={t('setup.download')} />
                     </>
                 );
             default: {
@@ -332,7 +270,7 @@ export default function SetupWizard({ onClose, authEnabled, firstRun }: Props) {
         }
     }
 
-    const blocked = (step === 2 && draft?.globalSearchSourceIds?.length === 0) || (step === 1 && guide && !valid);
+    const blocked = step === 2 && draft?.globalSearchSourceIds?.length === 0;
     return (
         <dialog
             ref={dialog}

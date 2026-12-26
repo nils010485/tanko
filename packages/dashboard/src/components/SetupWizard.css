@@ -173,12 +173,31 @@
     gap: 10px;
     cursor: pointer;
 }
-.setup-wizard button,
-.setup-wizard input,
-.setup-wizard select {
-    accent-color: var(--accent);
+.setup-details {
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    gap: 7px;
+    color: var(--accent);
+    font-weight: 550;
+    text-underline-offset: 4px;
 }
-.setup-wizard button {
+.setup-details:hover {
+    text-decoration: underline;
+}
+.setup-wizard label:has([role="switch"]) {
+    width: 100%;
+    flex-flow: row-reverse nowrap;
+    justify-content: space-between;
+    min-height: 44px;
+}
+.setup-wizard [role="switch"] + span {
+    white-space: normal;
+}
+.setup-wizard [role="switch"][aria-checked="false"] {
+    background: #665c54;
+}
+.setup-wizard button:where(:not([role="switch"])) {
     border-radius: 8px;
     color: var(--muted);
     font-weight: 550;
@@ -195,7 +214,6 @@
 .setup-wizard select,
 .setup-wizard input:not([type="checkbox"]),
 .setup-languages label,
-.setup-wizard pre,
 .setup-list {
     width: 100%;
     min-width: 0;
@@ -207,10 +225,33 @@
 .setup-wizard select {
     margin-bottom: 10px;
 }
-.setup-wizard input[type="checkbox"] {
-    width: 17px;
-    height: 17px;
+.setup-list input {
+    appearance: none;
+    width: 19px;
+    height: 19px;
     flex: none;
+    border: 1.5px solid #897e75;
+    border-radius: 6px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+}
+.setup-list input:checked {
+    border-color: var(--accent);
+    background: var(--accent);
+}
+.setup-list input:checked::before {
+    content: "";
+    width: 6px;
+    height: 10px;
+    border: solid var(--ink);
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg);
+}
+@media (forced-colors: active) {
+    .setup-list input {
+        appearance: auto;
+    }
 }
 .setup-wizard label:has(input[type="checkbox"]) {
     flex-wrap: nowrap;
@@ -241,12 +282,10 @@
     padding: 10px 13px;
 }
 .setup-list label:hover {
-    background: #3d271e;
+    background: var(--edge);
 }
-.setup-wizard pre {
-    white-space: pre-wrap;
-    user-select: all;
-    font-size: 13px;
+.setup-list label:has(:checked) {
+    background: #3d271e;
 }
 .setup-wizard footer {
     margin-top: auto;
@@ -280,7 +319,7 @@
     text-decoration: underline;
 }
 @media (max-width: 720px) {
-    .setup-wizard button {
+    .setup-wizard button:where(:not([role="switch"])) {
         padding: 9px;
         font-size: 13px;
     }

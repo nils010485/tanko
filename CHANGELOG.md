@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.1
+
+### Setup wizard
+
+- Replaced the read-only OIDC configuration form with the instance’s actual sign-in status and a link to the [GitHub setup guide](https://github.com/nils010485/tanko/blob/main/docs/setup.md#single-sign-on). The Access step no longer asks for provider details or blocks progress on input validation. Authentication remains server-managed.
+- Updated the English and French copy and the setup guide. Removed obsolete OIDC form labels and validation messages.
+- Reused dashboard switches for adult-source filtering and automatic downloads. Added rounded checkboxes and highlighted selected source rows, with native controls in forced-colors mode.
+- Restored dark text on orange primary buttons, including **Continue**, on desktop and mobile, both at rest and on hover.
+
 ## v0.9.0
 
 ### Setup and documentation

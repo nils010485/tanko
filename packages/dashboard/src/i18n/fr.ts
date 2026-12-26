@@ -14,19 +14,9 @@ export const fr: typeof import('./en.js').en = {
     'setup.allLanguages': 'Ne cochez rien pour inclure toutes les langues.',
     'setup.all': 'Toutes les langues',
     'setup.accessTitle': 'Qui peut accéder à Tanko ?',
-    'setup.active': 'La connexion unique (OIDC) est activée.',
-    'setup.inactive': 'La connexion unique (OIDC) est désactivée.',
-    'setup.warning': 'Aucune connexion n’est demandée. Utilisez un réseau privé ou protégez l’accès en amont.',
-    'setup.managed': 'Tanko lit les paramètres OIDC dans l’environnement du serveur au démarrage. Cet assistant ne peut pas modifier les accès.',
-    'setup.guide': 'Afficher les instructions de configuration OIDC',
-    'setup.issuer': 'URL de l’émetteur (HTTPS)',
-    'setup.client': 'Identifiant client',
-    'setup.public': 'URL publique de Tanko (HTTPS, sans chemin)',
-    'setup.instructions':
-        'Définissez ces variables d’environnement sur le serveur. Gardez les secrets sur le serveur. Enregistrez l’URL de rappel ci-dessous, puis redémarrez Tanko pour appliquer les changements.',
-    'setup.invalid':
-        'Utilisez des URL HTTPS sans identifiants, paramètres ni fragments et un identifiant client composé de lettres, chiffres, points, tirets ou tirets bas.',
-    'setup.callback': 'URL de rappel',
+    'setup.active': 'OIDC est activé sur cette instance. Vous devez vous authentifier pour accéder à Tanko.',
+    'setup.inactive': 'OIDC n’est pas activé sur cette instance. Tanko est accessible sans authentification.',
+    'setup.details': 'Plus de détails sur GitHub',
     'setup.sourcesTitle': 'Où chercher vos séries ?',
     'setup.sourcesHint':
         'La sélection ne concerne que les recherches globales. Elle ne limite ni les recherches individuelles, ni les imports, ni le basculement vers une autre source.',
