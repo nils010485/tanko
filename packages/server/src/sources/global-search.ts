@@ -88,6 +88,7 @@ export class GlobalSearchService {
             getAdapter: (id: string) => Promise<SourceAdapter | undefined>;
             /** Preferred chapter languages (ISO codes); empty = no filter (all). */
             getPreferredLanguages?: () => string[];
+            getSourceIds?: () => string[];
             /** Timing overrides for tests (fast budgets); defaults are production-tuned. */
             concurrency?: number;
             sourceTimeoutMs?: number;
@@ -122,7 +123,9 @@ export class GlobalSearchService {
         const job: GlobalSearchJob = { id: this.nextJobId++, query, done: false, targets: [], results: [] };
         this.jobs.set(job.id, job);
         try {
-            job.targets = await this.opts.listSources();
+            const selected = new Set(this.opts.getSourceIds?.());
+            const visible = await this.opts.listSources();
+            job.targets = selected.size ? visible.filter(source => selected.has(source.id)) : visible;
         } catch (error) {
             this.jobs.delete(job.id);
             throw error;

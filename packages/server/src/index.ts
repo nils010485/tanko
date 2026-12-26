@@ -39,6 +39,7 @@ import {
     createIncompleteDetectionPref,
     createLanguagePreference,
     createStalledDetectionPref,
+    globalSearchSourceIds,
     loadPersistedQueueSettings,
     PROXY_KEY,
     readProxySettings,
@@ -372,6 +373,7 @@ const importer = new ImportService({
 });
 
 const globalSearch = new GlobalSearchService({
+    getSourceIds: () => globalSearchSourceIds(database),
     getAdapter: id => sourceRegistry.get(id),
     getPreferredLanguages: preferredLanguages,
     listSources: async () => {
@@ -387,7 +389,7 @@ const app = Fastify({ logger: false });
 await app.register(fastifyWebsocket);
 
 const auth = config.oidc ? new OidcAuthService({ config: config.oidc, db: database }) : undefined;
-registerTokenGuard(app, auth, { publicUrl: config.oidc?.publicUrl });
+registerTokenGuard(app, auth, { publicUrl: config.oidc?.publicUrl, setupPending: () => database.setupPending });
 if (auth) {
     await auth.registerRoutes(app);
     console.log(`[server] OIDC auth enabled (issuer: ${config.oidc?.issuer})`);

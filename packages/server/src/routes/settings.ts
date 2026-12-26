@@ -10,6 +10,7 @@ import type { CoverService } from '../library/covers.js';
 import { applyProxy, parseProxyUrl, testProxy } from '../util/proxy.js';
 
 const QUEUE_SETTINGS_KEY = 'queue-settings';
+const GLOBAL_SOURCES_KEY = 'global-search-source-ids';
 const LANGUAGES_KEY = 'preferred-languages';
 const UI_LANGUAGE_KEY = 'ui-language';
 const INCOMPLETE_DETECTION_KEY = 'incomplete-detection';
@@ -66,6 +67,10 @@ export function persistQueueSettings(db: Database, settings: QueueSettings): voi
  *  installs that never touched the setting. Persisted in the KV store. */
 export function createLanguagePreference(db: Database): () => string[] {
     return () => readJsonSetting<string[]>(db, LANGUAGES_KEY, ['en']);
+}
+
+export function globalSearchSourceIds(db: Database): string[] {
+    return readJsonSetting<string[]>(db, GLOBAL_SOURCES_KEY, []);
 }
 
 function boolPref(db: Database, key: string): () => boolean {
@@ -195,12 +200,18 @@ export async function directorySize(directory: string): Promise<number> {
 export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueue, db: Database, covers?: CoverService): void {
     const getLanguages = createLanguagePreference(db);
 
+    app.post('/api/settings/setup/complete', async () => {
+        db.completeSetup();
+        return { ok: true };
+    });
+
     app.get('/api/settings', async (_request, reply) => {
         reply.header('Cache-Control', 'no-store');
         const settings = queue.getSettings();
         return {
             queue: settings,
             diskUsedBytes: await directorySize(settings.dataDirectory),
+            globalSearchSourceIds: globalSearchSourceIds(db),
             preferredLanguages: getLanguages(),
             uiLanguage: readUiLanguage(db),
             useFirstChapterCovers: covers?.isEnabled() ?? false,
@@ -217,6 +228,7 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
     app.patch<{
         Body: Partial<QueueSettings> & {
             preferredLanguages?: string[] | string;
+            globalSearchSourceIds?: string[];
             uiLanguage?: string;
             useFirstChapterCovers?: boolean;
             incompleteSourceDetection?: boolean;
@@ -277,16 +289,23 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
                 }
             }
         }
+        const ids = body.globalSearchSourceIds;
+        if (ids !== undefined && (!Array.isArray(ids) || ids.length > 5000 || ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 256))) {
+            return reply.code(400).send({ error: 'globalSearchSourceIds must be an array of source identifiers' });
+        }
         if (body.dataDirectory !== undefined) {
             if (typeof body.dataDirectory !== 'string' || !body.dataDirectory.trim()) {
                 return reply.code(400).send({ error: 'dataDirectory must be a non-empty path' });
             }
             try {
-                fs.mkdirSync(path.resolve(body.dataDirectory.trim()), { recursive: true });
+                const directory = path.resolve(body.dataDirectory.trim());
+                fs.mkdirSync(directory, { recursive: true });
+                fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
             } catch (error) {
                 return reply.code(400).send({ error: `Cannot create/use directory: ${(error as Error).message}` });
             }
         }
+        if (ids !== undefined) db.kvSet(GLOBAL_SOURCES_KEY, JSON.stringify([...new Set(ids.map(id => id.trim()))]));
         if (body.preferredLanguages !== undefined) {
             const raw = Array.isArray(body.preferredLanguages) ? body.preferredLanguages.join(',') : String(body.preferredLanguages);
             db.kvSet(LANGUAGES_KEY, JSON.stringify(parseLanguageList(raw)));
@@ -322,6 +341,7 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
         reply.header('Cache-Control', 'no-store');
         return {
             queue: settings,
+            globalSearchSourceIds: globalSearchSourceIds(db),
             preferredLanguages: getLanguages(),
             uiLanguage: readUiLanguage(db),
             useFirstChapterCovers: covers?.isEnabled() ?? false,

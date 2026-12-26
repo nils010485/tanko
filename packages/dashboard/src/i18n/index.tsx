@@ -38,10 +38,8 @@ export function useI18n(): I18nApi {
     return value;
 }
 
-export function I18nProvider({ children }: { children: ReactNode }) {
-    const [language, setLanguageState] = useState<UiLanguage>(() => (safeStorage.get(STORAGE_KEY) === 'fr' ? 'fr' : 'en'));
+export function useTranslation(language: UiLanguage): TFunction {
     const [dictVersion, setDictVersion] = useState(0);
-    const userChose = useRef(false);
 
     useEffect(() => {
         if (language === 'fr' && !loadedDictionaries.fr) {
@@ -51,6 +49,26 @@ export function I18nProvider({ children }: { children: ReactNode }) {
             });
         }
     }, [language]);
+
+    return useMemo<TFunction>(() => {
+        void dictVersion;
+        const dict = loadedDictionaries[language] ?? en;
+        return (key, params) => {
+            let text: string = dict[key] ?? en[key] ?? String(key);
+            if (params) {
+                for (const [name, value] of Object.entries(params)) {
+                    text = text.split(`{${name}}`).join(String(value));
+                }
+            }
+            return text;
+        };
+    }, [language, dictVersion]);
+}
+
+export function I18nProvider({ children }: { children: ReactNode }) {
+    const [language, setLanguageState] = useState<UiLanguage>(() => (safeStorage.get(STORAGE_KEY) === 'fr' ? 'fr' : 'en'));
+    const t = useTranslation(language);
+    const userChose = useRef(false);
 
     useEffect(() => {
         let active = true;
@@ -83,20 +101,6 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     useEffect(() => {
         document.documentElement.lang = language;
     }, [language]);
-
-    const t = useMemo<TFunction>(() => {
-        void dictVersion;
-        const dict = loadedDictionaries[language] ?? en;
-        return (key, params) => {
-            let text: string = dict[key] ?? en[key] ?? String(key);
-            if (params) {
-                for (const [name, value] of Object.entries(params)) {
-                    text = text.split(`{${name}}`).join(String(value));
-                }
-            }
-            return text;
-        };
-    }, [language, dictVersion]);
 
     const formatDate = useMemo(() => {
         const formatter = new Intl.DateTimeFormat(language === 'fr' ? 'fr-FR' : 'en-GB', {

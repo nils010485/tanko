@@ -134,7 +134,7 @@ export function getBootstrap(): Promise<BootstrapDto | null> {
                 return FALLBACK_BOOTSTRAP;
             }
             const data = (await response.json()) as BootstrapDto;
-            const resolved = { token: data.token ?? '', authEnabled: Boolean(data.authEnabled), user: data.user };
+            const resolved = { token: data.token ?? '', authEnabled: Boolean(data.authEnabled), setupPending: data.setupPending === true, user: data.user };
             bootstrapCache = resolved;
             return resolved;
         })
@@ -355,10 +355,12 @@ export const api = {
         request<{ settings: ScheduleSettingsDto; status: ScheduleStatusDto }>('/api/schedule', { method: 'PATCH', body: JSON.stringify(patch) }),
     runSchedule: () => request<{ checked: number; newChapters: number; alreadyRunning?: boolean }>('/api/schedule/run', { method: 'POST' }),
     // settings
+    completeSetup: () => request<{ ok: boolean }>('/api/settings/setup/complete', { method: 'POST' }),
     settings: () => request<AppSettingsResponseDto>('/api/settings'),
     updateSettings: (
         patch: Partial<QueueSettingsDto> & {
             preferredLanguages?: string[];
+            globalSearchSourceIds?: string[];
             uiLanguage?: 'en' | 'fr';
             useFirstChapterCovers?: boolean;
             incompleteSourceDetection?: boolean;
@@ -371,6 +373,7 @@ export const api = {
         request<{
             queue: QueueSettingsDto;
             preferredLanguages: string[];
+            globalSearchSourceIds: string[];
             uiLanguage: 'en' | 'fr';
             useFirstChapterCovers: boolean;
             incompleteSourceDetection: boolean;

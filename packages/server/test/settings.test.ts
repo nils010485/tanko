@@ -72,6 +72,20 @@ describe('settings: ui language', () => {
     });
 });
 
+describe('settings: global search selection', () => {
+    it('saves a deduplicated list, rejects malformed entries and resets to all', async () => {
+        const url = '/api/settings';
+        const save = (globalSearchSourceIds: unknown) => app.inject({ method: 'PATCH', url, payload: { globalSearchSourceIds } });
+        expect((await app.inject(url)).json().globalSearchSourceIds).toEqual([]);
+        expect((await save(['a', ' b ', 'a'])).json().globalSearchSourceIds).toEqual(['a', 'b']);
+        for (const invalid of ['a', null, [' '], [1], ['a'.repeat(257)]]) {
+            expect((await save(invalid)).statusCode).toBe(400);
+        }
+        expect((await app.inject(url)).json().globalSearchSourceIds).toEqual(['a', 'b']);
+        expect((await save([])).json().globalSearchSourceIds).toEqual([]);
+    });
+});
+
 describe('settings: hide adult sources', () => {
     it('defaults to false and persists through PATCH', async () => {
         const before = await app.inject({ method: 'GET', url: '/api/settings' });

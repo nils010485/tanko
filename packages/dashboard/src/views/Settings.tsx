@@ -49,7 +49,7 @@ const CONTENT_LANGUAGES: Array<{ code: string; key: SettingsKey }> = [
     { code: 'zh', key: 'settings.languageZh' }
 ];
 
-export default function Settings() {
+export default function Settings({ onSetup }: { onSetup: () => void }) {
     const [settings, setSettings] = useState<QueueSettingsDto | null>(null);
     const [draft, setDraft] = useState<QueueSettingsDto | null>(null);
     const [disk, setDisk] = useState<number | null>(null);
@@ -328,6 +328,11 @@ export default function Settings() {
                 <div className="divide-y divide-line px-5">
                     {section === 'general' && (
                         <>
+                            <SettingRow label={t('settings.setupWizard')} hint={t(dirty ? 'settings.setupDirty' : 'settings.setupHint')}>
+                                <Button onClick={onSetup} disabled={dirty || saving}>
+                                    {t('settings.setupOpen')}
+                                </Button>
+                            </SettingRow>
                             <SettingRow label={t('settings.interfaceLanguage')} hint={t('settings.interfaceLanguageHint')}>
                                 <Select
                                     value={language}

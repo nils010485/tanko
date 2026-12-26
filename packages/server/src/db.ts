@@ -31,7 +31,7 @@ export class Database {
         this.db.exec('PRAGMA temp_store = MEMORY;');
         this.db.exec('PRAGMA cache_size = -32000;');
         this.db.exec('PRAGMA foreign_keys = ON;');
-        this.migrate();
+        this.transaction(() => this.migrate());
     }
 
     prepare(sql: string): StatementSync {
@@ -50,13 +50,23 @@ export class Database {
         return stmt;
     }
 
+    get setupPending(): boolean {
+        return this.kvGet('setup-pending') === '1';
+    }
+
+    completeSetup(): void {
+        this.kvSet('setup-pending', '0');
+    }
+
     private migrate(): void {
+        if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'settings'").get()) return;
         this.db.exec(`
-            CREATE TABLE IF NOT EXISTS settings (
+            CREATE TABLE settings (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
         `);
+        this.kvSet('setup-pending', '1');
     }
 
     kvGet(key: string): string | undefined {

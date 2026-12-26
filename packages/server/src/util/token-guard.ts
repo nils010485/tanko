@@ -20,7 +20,7 @@ function safeEqualToken(actual: unknown, expected: string): boolean {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-export function registerTokenGuard(app: FastifyInstance, auth?: OidcAuthService, options?: { publicUrl?: string }): void {
+export function registerTokenGuard(app: FastifyInstance, auth?: OidcAuthService, options?: { publicUrl?: string; setupPending?: () => boolean }): void {
     const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
     const publicUrl = options?.publicUrl ?? process.env.PUBLIC_URL;
     if (publicUrl) {
@@ -39,7 +39,7 @@ export function registerTokenGuard(app: FastifyInstance, auth?: OidcAuthService,
     app.get('/api/bootstrap', async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
         if (!auth) {
-            return { token: apiToken, authEnabled: false } satisfies BootstrapDto;
+            return { token: apiToken, authEnabled: false, setupPending: options?.setupPending?.() } satisfies BootstrapDto;
         }
         const session = auth.sessionFromRequest(request);
         if (!session) {
@@ -48,6 +48,7 @@ export function registerTokenGuard(app: FastifyInstance, auth?: OidcAuthService,
         return {
             token: apiToken,
             authEnabled: true,
+            setupPending: options?.setupPending?.(),
             user: { name: session.name, email: session.email }
         } satisfies BootstrapDto;
     });

@@ -61,6 +61,27 @@ async function waitForDone(service: GlobalSearchService, jobId: number) {
 }
 
 describe('GlobalSearchService', () => {
+    it('intersects each new search with the current selection without restoring hidden or missing sources', async () => {
+        let selection = ['a', 'hidden'];
+        const service = makeService(
+            [fakeAdapter('a', async () => []), fakeAdapter('b', async () => [])],
+            [
+                { id: 'a', label: 'A', kind: 'legacy' },
+                { id: 'b', label: 'B', kind: 'native' }
+            ],
+            { getSourceIds: () => selection }
+        );
+        const run = async () => {
+            const { jobId } = await service.start('test');
+            return (await waitForDone(service, jobId)).results.map(result => result.sourceId).sort();
+        };
+        expect(await run()).toEqual(['a']);
+        selection = ['hidden'];
+        expect(await run()).toEqual([]);
+        selection = [];
+        expect(await run()).toEqual(['a', 'b']);
+    });
+
     it('aggregates per-source results mapped to MangaDto', async () => {
         const service = makeService(
             [fakeAdapter('a', async () => [{ id: 'm1', title: 'One Piece' }]), fakeAdapter('b', async () => [])],

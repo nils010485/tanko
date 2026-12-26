@@ -32,6 +32,7 @@ const Discover = lazy(() => import('./views/Discover.js'));
 const Downloads = lazy(() => import('./views/Downloads.js'));
 const Import = lazy(() => import('./views/Import.js'));
 const Series = lazy(() => import('./views/Series.js'));
+const SetupWizard = lazy(() => import('./components/SetupWizard.js'));
 const Settings = lazy(() => import('./views/Settings.js'));
 const Sources = lazy(() => import('./views/Sources.js'));
 const Tasks = lazy(() => import('./views/Tasks.js'));
@@ -66,6 +67,7 @@ function Brand({ compact = false }: { compact?: boolean }) {
 }
 
 export default function App() {
+    const [replaySetup, setReplaySetup] = useState(false);
     const [boot, setBoot] = useState<BootstrapDto | null | undefined>(undefined);
     const { t } = useI18n();
 
@@ -122,10 +124,25 @@ export default function App() {
         setBoot(null);
     };
 
-    return <DashboardShell user={boot.user} onLogout={boot.authEnabled ? handleLogout : undefined} />;
+    if (boot.setupPending || replaySetup) {
+        return (
+            <Suspense fallback={<Spinner />}>
+                <SetupWizard
+                    firstRun={Boolean(boot.setupPending)}
+                    authEnabled={boot.authEnabled}
+                    onClose={() => {
+                        setReplaySetup(false);
+                        setBoot(current => current && { ...current, setupPending: false });
+                    }}
+                />
+            </Suspense>
+        );
+    }
+
+    return <DashboardShell onSetup={() => setReplaySetup(true)} user={boot.user} onLogout={boot.authEnabled ? handleLogout : undefined} />;
 }
 
-function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () => void }) {
+function DashboardShell({ user, onLogout, onSetup }: { user?: AuthUserDto; onLogout?: () => void; onSetup: () => void }) {
     const [tab, setTab] = useHashRoute<Tab>('library', TAB_IDS);
     const [seriesId, navigateSeries] = useHashSeriesId();
     const [navOpen, setNavOpen] = useState(false);
@@ -365,7 +382,7 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
                             {tab === 'activity' && (
                                 <Activity logs={live.logs} library={live.library} onOpenSeries={navigateSeries} refreshLibrary={live.refreshLibrary} />
                             )}
-                            {tab === 'settings' && <Settings />}
+                            {tab === 'settings' && <Settings onSetup={onSetup} />}
                         </Suspense>
                     </div>
                 </main>

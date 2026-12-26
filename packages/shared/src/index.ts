@@ -496,6 +496,7 @@ export interface ProxyTestResultDto {
 export interface AppSettingsResponseDto {
     queue: QueueSettingsDto;
     preferredLanguages: string[];
+    globalSearchSourceIds?: string[];
     /** Dashboard interface language; English until the user picks otherwise. */
     uiLanguage: 'en' | 'fr';
     /** Use the first downloaded chapter page as the library cover (WebP cache in SQLite). */
@@ -703,5 +704,6 @@ export interface AuthUserDto {
 export interface BootstrapDto {
     token: string;
     authEnabled: boolean;
+    setupPending?: boolean;
     user?: AuthUserDto;
 }
