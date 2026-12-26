@@ -29,6 +29,7 @@ export function PagePreview({
     }
     return (
         <Modal
+            ariaLabel={t('discover.previewTitle', { title })}
             overlayClassName="z-[60] bg-black/80"
             panelClassName="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-line bg-canvas shadow-2xl"
             onClose={onClose}

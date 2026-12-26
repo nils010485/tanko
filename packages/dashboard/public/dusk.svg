@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1600 960" width="1600" height="960">
+  <title>Sunset over a mountain lake and torii gate</title>
+  <defs>
+    <radialGradient id="sky" cx="75%" cy="36%" r="78%">
+      <stop stop-color="#b96140"/><stop offset=".24" stop-color="#673c30"/><stop offset=".64" stop-color="#392725"/><stop offset="1" stop-color="#191716"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#ff9861"/><stop offset="1" stop-color="#ff582e"/></linearGradient>
+    <linearGradient id="far" x2="0" y2="1"><stop stop-color="#52322c"/><stop offset=".91" stop-color="#b06143"/></linearGradient>
+    <linearGradient id="ridge" x2="0" y2="1"><stop stop-color="#2e2423"/><stop offset="1" stop-color="#794332"/></linearGradient>
+    <linearGradient id="near" x2="0" y2="1"><stop stop-color="#191719"/><stop offset="1" stop-color="#4f322d"/></linearGradient>
+    <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#ae6245"/><stop offset=".45" stop-color="#54312a"/><stop offset="1" stop-color="#1a1616"/></linearGradient>
+    <linearGradient id="shade" x2="0" y2="1"><stop stop-color="#0d0c0e" stop-opacity=".55"/><stop offset=".35" stop-color="#0d0c0e" stop-opacity="0"/><stop offset=".7" stop-color="#0d0c0e" stop-opacity="0"/><stop offset="1" stop-color="#0d0c0e" stop-opacity=".72"/></linearGradient>
+    <filter id="paper"><feTurbulence type="fractalNoise" baseFrequency=".72" numOctaves="3" stitchTiles="stitch"/></filter>
+    <path id="pine" d="M0 0l-3 15-3 5 4-1-6 10 4-1-8 12 6-2-4 9-6 5 10-2-8 11-5 3 11-2-6 8-8 5 10-1-5 5 14-4-1 16h6L2 74l10 4-3-4 11 2-9-8-3-7 11 4-8-8-6-10 9 5-7-11-3-8 7 3-7-12 3 2-4-11Z"/>
+    <g id="grove">
+      <use xlink:href="#pine" transform="translate(0 41) scale(.8)"/><use xlink:href="#pine" transform="translate(19 13) scale(1.15)"/><use xlink:href="#pine" transform="translate(40 43) scale(.8)"/>
+      <use xlink:href="#pine" transform="translate(57 24)"/><use xlink:href="#pine" transform="translate(79 10) scale(1.2)"/><use xlink:href="#pine" transform="translate(99 35) scale(.9)"/><use xlink:href="#pine" transform="translate(122 53) scale(.7)"/>
+      <path d="M-5 100L20 65 40 95 59 81 80 67 95 90 120 94 132 122H-5Z"/>
+    </g>
+    <g id="forest"><use xlink:href="#grove"/><use xlink:href="#grove" transform="translate(213 27) scale(-.8 .8)"/><use xlink:href="#grove" transform="translate(208 3) scale(1.05)"/></g>
+    <path id="crane" d="M-20-6Q-8-6 0 1Q7-10 18-11Q6-6 1 5L-2 4Q-7-3-20-6Z"/>
+    <g id="gate">
+      <path d="M-119-18Q0 1 119-18L111-6Q0 15-111-6ZM-102-5L-97 5Q0 21 97 5L102-5ZM-92 32H92V42H-92ZM-6 9H6V34H-6Z"/>
+      <path d="M-67 4H-53L-62 173H-80ZM67 4H53L62 173H80ZM-76 9H-49V17H-76ZM76 9H49V17H76Z"/>
+      <path d="M-62 52Q0 84 62 52" fill="none" stroke="#181416" stroke-width="2"/>
+      <path d="M-42 61v14l4-1v-12zm25 6v14h4V67zm30 0v14h4V67zm25-5v12l4 1V61z"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v960H0z"/>
+  <circle cx="1200" cy="254" r="106" fill="url(#sun)"/>
+  <g fill="#f49b71" opacity=".26">
+    <path d="M836 245l190-9 48 2 47 5 73 4-206 2zM1248 197l268-18 84 11v9zM1016 321l160-10 129 1 100-6-53 10 88 4zM60 312l231-17 74 5-48 5 171 8zM762 351l188-6 117 7z"/>
+  </g>
+  <g fill="#301c1a">
+    <use xlink:href="#crane" transform="translate(998 220) rotate(-8) scale(.88)"/><use xlink:href="#crane" transform="translate(1043 194) rotate(7) scale(.55)"/><use xlink:href="#crane" transform="translate(967 190) rotate(14) scale(.46)"/>
+  </g>
+  <path fill="url(#far)" d="M0 291l97 38 31 27 88 40 89-11 149 71 203-44 168 17 130-45 62-27 53 1 49-18 37-22 26-9 30-23 27 4 25 18 80 38 45 14 31 18 152-20 58 51v311H0Z"/>
+  <path fill="#d68b66" opacity=".6" d="M1093 356l63-38 26-9 30-23 27 4 25 18 53 25-66-20 9 12-36-24-11 14-4-7-43 35 26-32-37 18 8-7Z"/>
+  <path fill="url(#ridge)" d="M0 273l84 47 74 21 43 44 44 8 68 45 64 7 70 27 42-7 89 32 67 14 104-2 97-32 58 6 71-22 115-11 41-26 62-4 34-18 40-3 98-59 70-32 42-47 73-25v420H0Z"/>
+  <path fill="#d5835e" opacity=".21" d="M960 496q190-39 445-51l-135 13 83 4-145 5zm-867-20 364 34-175-4zM1095 531l505-63v26z"/>
+  <g fill="#352525"><use xlink:href="#forest" transform="translate(1460 314) scale(.66)"/><use xlink:href="#forest" transform="translate(1306 386) scale(.5)"/><use xlink:href="#forest" transform="translate(1210 439) scale(.35)"/></g>
+  <path fill="url(#near)" d="M0 350l80 22 100 59 85 11 52 28 79 21 21 25 200 68 173 28 83-6 79-32 104-11 121-61 66-33 67-5 32-27 50-7 102-65 207-20v346H0Z"/>
+  <path fill="url(#lake)" d="M0 644h1600v316H0z"/>
+  <path fill="#f68a58" opacity=".62" d="M1088 656l201-3-18 6zm54 9 101-3 13 4zm11 8 129 3-105 2zm-49 14 117-6 26 6zm45 8 183 3-167 4zm27 15 69-2 40 4-122 5zm-48 19 70-5 58 3zm42 12 127 4-111 2zm-74 25 141-13 22 4zm26 12 93-4 101 6z"/>
+  <g fill="#241d1e">
+    <use xlink:href="#forest" transform="translate(1399 448) scale(.98)"/><use xlink:href="#forest" transform="translate(1262 541) scale(.52)"/>
+    <path d="M1600 493l-178 55-49 39-89 14-52 29-133 19 306 4 195-3Z"/>
+  </g>
+  <g fill="#181416">
+    <use xlink:href="#gate" transform="translate(313 376) scale(1.22)"/>
+    <use xlink:href="#forest" transform="translate(-155 420) scale(.93)"/><use xlink:href="#forest" transform="translate(384 536) scale(.59)"/><use xlink:href="#forest" transform="translate(580 594) scale(.7)"/>
+    <path d="M0 477l104 48 44 5 57 21 125 5 61 19 15 21 74 6 148 45 63-4 60 18 117 11 82 20 100 16-453 7-274 24L0 725Z"/>
+  </g>
+  <g fill="#0e0e10">
+    <use xlink:href="#forest" transform="translate(-300 433) scale(1.89) rotate(15)"/><use xlink:href="#pine" transform="translate(74 250) scale(4.5)"/>
+    <use xlink:href="#forest" transform="translate(112 583) scale(1.9) rotate(9)"/>
+    <use xlink:href="#forest" transform="translate(1670 385) scale(-1.58 1.58) rotate(23)"/><use xlink:href="#pine" transform="translate(1548 301) scale(4.9)"/>
+    <path d="M0 510l150 129 154 71 42 39 166 57 186 24 390 88 27-54 77-46 95-95 175-92 138-125v480H0Z"/>
+  </g>
+  <path fill="url(#shade)" d="M0 0h1600v960H0z"/>
+  <path filter="url(#paper)" opacity=".075" d="M0 0h1600v960H0z"/>
+</svg>

@@ -5,7 +5,7 @@ import type { MangaDto } from '@tanko/shared';
 import { useI18n } from '../../i18n/index.js';
 import { Cover } from '../Cover.js';
 import { IconCheck, IconPlus } from '../icons.js';
-import { Badge, Button, Card } from '../ui.js';
+import { Button, Card } from '../ui.js';
 
 export function MangaResultCard({
     manga,
@@ -33,34 +33,33 @@ export function MangaResultCard({
 }) {
     const { t } = useI18n();
     return (
-        <Card className="flex gap-3 p-3">
-            <Cover title={manga.title || '?'} thumbnail={manga.thumbnail} sourceId={manga.sourceId} className="h-24 w-16 rounded-md" />
-            <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium" title={manga.title}>
+        <Card className="flex min-w-0 gap-3 p-3 transition-colors hover:border-faint sm:gap-4">
+            <button
+                type="button"
+                className="relative w-[26%] max-w-24 shrink-0 self-start overflow-hidden rounded-lg"
+                aria-label={`${t('discover.chapters')} — ${manga.title}`}
+                onClick={() => onChapters(manga)}
+            >
+                <Cover title={manga.title || '?'} thumbnail={manga.thumbnail} sourceId={manga.sourceId} className="aspect-[2/3] w-full" />
+            </button>
+            <div className="flex min-w-0 flex-1 flex-col items-start">
+                <button
+                    type="button"
+                    onClick={() => onChapters(manga)}
+                    className="line-clamp-2 text-left font-display text-[17px] font-bold leading-tight break-words hover:text-accent-soft sm:text-lg"
+                    title={manga.title}
+                >
                     {manga.title}
-                </div>
-                <div className="mt-0.5 flex items-center gap-2 text-xs text-faint">
-                    <span className="truncate">{sourceLabel}</span>
-                    {sourceCount !== undefined && sourceCount > 1 && (
-                        <span className="ml-auto flex-none">
-                            <Badge tone="orange">{t('discover.sourceCount', { n: sourceCount })}</Badge>
-                        </span>
-                    )}
-                </div>
-                {alsoOn && alsoOn.length > 0 ? (
-                    <div className="mt-0.5 truncate text-[11px] text-faint/80" title={alsoOn.join(', ')}>
-                        {t('discover.alsoOn', { sources: alsoOn.join(', ') })}
-                        {onCompare && (
-                            <>
-                                {' · '}
-                                <button type="button" onClick={onCompare} className="font-medium text-accent-soft underline-offset-2 hover:underline">
-                                    {t('discover.compare')}
-                                </button>
-                            </>
-                        )}
-                    </div>
+                </button>
+                <span className="mt-1 max-w-full truncate text-xs text-muted" title={[sourceLabel, ...(alsoOn ?? [])].join(', ')}>
+                    {sourceLabel}
+                </span>
+                {onCompare && sourceCount && sourceCount > 1 ? (
+                    <button type="button" className="mt-1 text-left text-xs font-medium text-accent-soft hover:underline" onClick={onCompare}>
+                        {t('discover.compare')} ({t('discover.sourceCount', { n: sourceCount })})
+                    </button>
                 ) : null}
-                <div className="mt-2 flex flex-wrap gap-1.5">
+                <div className="mt-auto flex flex-wrap gap-1.5 pt-3">
                     <Button small variant="ghost" onClick={() => onChapters(manga)}>
                         {t('discover.chapters')}
                     </Button>

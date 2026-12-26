@@ -95,7 +95,7 @@ export function createEntryActions(deps: EntryActionsDeps) {
         confirmMigration: (entry: EntryRef, apply: boolean) => confirmMigrationSuggestion(deps, entry, apply),
 
         toggleFollow: (entry: EntryRef, value: boolean) =>
-            run(undefined, async () => {
+            run(`follow-${entry.id}`, async () => {
                 await api.setAutoDownload(entry.id, value);
                 await deps.refreshLibrary();
             }),

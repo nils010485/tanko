@@ -6,7 +6,6 @@
 
 import type { SourceDto } from '@tanko/shared';
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { healthDot } from '../components/discover/index.js';
 import { IconChevronLeft, IconChevronRight, IconEye, IconEyeOff, IconGlobe, IconRefresh, IconSearch } from '../components/icons.js';
 import { useToast } from '../components/toast.js';
 import { Badge, Button, Card, EmptyState, ErrorBanner, IconButton, Input, SectionTitle, Spinner } from '../components/ui.js';
@@ -241,7 +240,6 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
                                         >
                                             <td className="max-w-64 px-3 py-2">
                                                 <div className="flex items-center gap-2">
-                                                    {healthDot(source.health, t)}
                                                     <span className="truncate font-medium" title={source.url || source.id}>
                                                         {source.label}
                                                     </span>

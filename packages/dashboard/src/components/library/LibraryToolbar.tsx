@@ -63,6 +63,7 @@ export function LibraryToolbar({
         };
         const onKey = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
+                prefsRef.current?.querySelector('button')?.focus();
                 setPrefsOpen(false);
             }
         };
@@ -100,8 +101,9 @@ export function LibraryToolbar({
             type="button"
             title={label}
             aria-label={label}
+            aria-pressed={view === mode}
             onClick={() => onViewChange(mode)}
-            className={`rounded-lg px-2.5 py-1.5 transition-colors ${view === mode ? 'bg-card text-fg shadow' : 'text-muted hover:text-fg'}`}
+            className={`rounded-lg p-2 sm:px-2.5 transition-colors ${view === mode ? 'bg-accent/10 text-accent-soft' : 'text-muted hover:text-fg'}`}
         >
             {icon}
         </button>
@@ -134,23 +136,25 @@ export function LibraryToolbar({
     };
 
     return (
-        <div className="rounded-2xl border border-line bg-surface p-3">
-            <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-40 flex-1">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 lg:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
+            <div className="contents">
+                <div className="relative col-span-full lg:col-span-1">
                     <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint">
-                        <IconSearch size={14} />
+                        <IconSearch size={16} />
                     </span>
                     <input
                         value={filter}
                         onChange={event => onFilterChange(event.target.value)}
+                        aria-label={t('library.filter')}
                         placeholder={t('library.filter')}
-                        className="w-full rounded-xl border border-line bg-canvas py-2 pl-8 pr-3 text-sm outline-none transition-colors placeholder:text-faint focus:border-accent/60"
+                        className="h-10 w-full rounded-[10px] border border-line bg-surface py-2 pl-9 pr-3 text-sm outline-none transition-colors placeholder:text-faint focus:border-accent/60"
                     />
                 </div>
                 <select
+                    aria-label={t('library.sortLabel')}
                     value={sort}
                     onChange={event => onSortChange(event.target.value as SortKey)}
-                    className="rounded-xl border border-line bg-canvas px-2.5 py-2 text-sm outline-none transition-colors focus:border-accent/60"
+                    className="h-10 min-w-0 rounded-[10px] border border-line bg-surface px-2 py-2 text-[13px] outline-none transition-colors focus:border-accent/60"
                 >
                     <option value="recent">{t('library.sortRecent')}</option>
                     <option value="title">{t('library.sortTitle')}</option>
@@ -158,13 +162,19 @@ export function LibraryToolbar({
                     <option value="new">{t('library.sortNew')}</option>
                     <option value="gap">{t('library.sortGap')}</option>
                 </select>
-                <div className="flex items-center gap-0.5 rounded-xl border border-line bg-canvas p-1">
+                <div className="flex h-10 items-center gap-0.5 rounded-[10px] border border-line bg-surface p-1">
                     {viewButton('grid', <IconGrid size={14} />, t('library.viewGrid'))}
                     {viewButton('grid-compact', <IconGridSmall size={14} />, t('library.viewGridCompact'))}
                     {viewButton('list', <IconList size={14} />, t('library.viewList'))}
                 </div>
-                <div className="relative" ref={prefsRef}>
-                    <Button small variant="ghost" title={t('library.display')} onClick={() => setPrefsOpen(current => !current)}>
+                <div className="relative justify-self-end max-lg:col-start-2 max-lg:row-start-3" ref={prefsRef}>
+                    <Button
+                        small
+                        className="lg:h-10 text-[13px] max-lg:border-transparent max-lg:bg-transparent"
+                        variant="ghost"
+                        title={t('library.display')}
+                        onClick={() => setPrefsOpen(current => !current)}
+                    >
                         <IconSliders size={13} /> {t('library.display')}
                     </Button>
                     {prefsOpen && (
@@ -180,12 +190,12 @@ export function LibraryToolbar({
                     )}
                 </div>
             </div>
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-line pt-2.5">
+            <div className="col-start-1 row-start-3 lg:hidden">
                 <button
                     type="button"
                     onClick={() => setFiltersOpen(current => !current)}
                     aria-expanded={filtersOpen}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 py-1 text-xs text-muted transition-colors hover:border-faint lg:hidden"
+                    className="inline-flex h-9 items-center gap-1.5 text-[13px] text-muted transition-colors hover:text-fg lg:hidden"
                 >
                     <IconChevronDown size={12} className={`flex-none transition-transform ${filtersOpen ? 'rotate-180' : ''}`} />
                     {t('library.filtersToggle')}
@@ -193,6 +203,8 @@ export function LibraryToolbar({
                         <span className="rounded-md bg-accent/10 px-1 text-[10px] font-semibold text-accent-soft">{activeFilters.size}</span>
                     )}
                 </button>
+            </div>
+            <div className={`col-span-full flex-wrap items-center gap-1.5 lg:mt-1 ${filtersOpen || activeFilters.size ? 'flex' : 'hidden lg:flex'}`}>
                 {FILTER_IDS.map(id => {
                     const on = activeFilters.has(id);
                     const count = filterCounts[id];
@@ -201,14 +213,20 @@ export function LibraryToolbar({
                             key={id}
                             type="button"
                             onClick={() => onToggleFilter(id)}
-                            className={`items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                            aria-pressed={on}
+                            className={`items-center gap-1.5 min-h-[30px] rounded-lg border px-2 py-1 text-xs transition-colors ${
                                 on
                                     ? 'inline-flex border-accent/50 bg-accent/10 text-accent-soft'
-                                    : `border-line bg-canvas text-muted hover:border-faint hover:text-fg ${filtersOpen ? 'inline-flex' : 'hidden lg:inline-flex'}`
+                                    : `border-line bg-surface text-muted hover:border-faint hover:text-fg ${filtersOpen ? 'inline-flex' : 'hidden lg:inline-flex'}`
                             }`}
                         >
                             {filterLabel(id)}
-                            <span className={`rounded-md px-1 text-[10px] font-semibold ${on ? 'text-accent-soft' : 'text-faint'}`}>{count}</span>
+                            <span
+                                key={count}
+                                className={`animate-pop rounded-[5px] px-1 text-[11px] font-semibold tabular-nums ${on || (id === 'new' && count) ? 'bg-accent/10 text-accent-soft' : count ? 'bg-white/10 text-fg' : 'bg-white/5 text-faint'}`}
+                            >
+                                {count}
+                            </span>
                         </button>
                     );
                 })}

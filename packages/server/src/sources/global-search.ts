@@ -10,7 +10,7 @@
  */
 
 import { type MangaInfo, type SourceAdapter, withAbortScope } from '@tanko/core';
-import type { GlobalSearchSourceResultDto, GlobalSearchStatusDto, MangaDto } from '@tanko/shared';
+import { type GlobalSearchSourceResultDto, type GlobalSearchStatusDto, type MangaDto, normalizeTitle, titleScorer } from '@tanko/shared';
 import { mangaLanguagesAllowed, sourceUsable } from '../languages.js';
 
 const CONCURRENCY = 16;
@@ -29,23 +29,26 @@ export function selectSourceSearchResults(
     mangas: MangaInfo[],
     preferred: string[],
     sourceId: string,
-    cap: number
+    cap: number,
+    query: string
 ): { total: number; hiddenByLanguage: number; mangas: MangaDto[] } {
     // native MangaDex search emits one entry per title/alt-title (import
     // matching relies on it): display keeps a single card per manga
-    const unique = new Map<string, MangaInfo>();
+    const scoreTitle = titleScorer(query);
+    const unique = new Map<string, { manga: MangaInfo; score: number }>();
     for (const manga of mangas) {
-        if (!unique.has(String(manga.id))) {
-            unique.set(String(manga.id), manga);
-        }
+        const id = String(manga.id);
+        const score = scoreTitle(normalizeTitle(manga.title));
+        const previous = unique.get(id);
+        if (!previous || score > previous.score) unique.set(id, { manga, score });
     }
     // titles known to lack chapters in the preferred languages (native
     // MangaDex metadata) are dropped instead of looking empty later
-    const allowed = [...unique.values()].filter(manga => mangaLanguagesAllowed(manga.languages, preferred));
+    const allowed = [...unique.values()].filter(({ manga }) => mangaLanguagesAllowed(manga.languages, preferred)).sort((a, b) => b.score - a.score);
     return {
         total: allowed.length,
         hiddenByLanguage: unique.size - allowed.length,
-        mangas: allowed.slice(0, cap).map(manga => ({
+        mangas: allowed.slice(0, cap).map(({ manga }) => ({
             sourceId,
             id: manga.id,
             title: manga.title,
@@ -232,7 +235,7 @@ export class GlobalSearchService {
                 // empty later; sources without the preferred language at all
                 // are flagged so the UI can de-emphasize rather than hide them
                 outOfLanguages: (preferred.length > 0 && !sourceUsable(target.tags || [], preferred)) || undefined,
-                mangas: selectSourceSearchResults(mangas, preferred, target.id, RESULTS_PER_SOURCE).mangas
+                mangas: selectSourceSearchResults(mangas, preferred, target.id, RESULTS_PER_SOURCE, job.query).mangas
             });
         } catch (error) {
             job.results.push({

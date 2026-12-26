@@ -5,7 +5,7 @@ import { api } from '../../lib/api.js';
 import { Cover } from '../Cover.js';
 import { IconCheck, IconPlus, IconX } from '../icons.js';
 import { Badge, Button, Modal, Spinner } from '../ui.js';
-import { healthDot } from './SourcePicker.js';
+import { SourceHealth } from './SourcePicker.js';
 
 type SourceStats = { count: number; langs: string[] } | { error: string };
 
@@ -126,9 +126,9 @@ export function CompareDialog({
                     return (
                         <div key={key} className={`rounded-lg border p-3 ${isBest ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-line bg-surface'}`}>
                             <div className="flex flex-wrap items-center gap-2">
-                                {healthDot(source?.health, t)}
+                                {source && <SourceHealth source={source} />}
                                 <span className="text-sm font-medium">{source?.label ?? manga.sourceId}</span>
-                                {source?.kind === 'native' && <Badge tone="purple">{t('discover.native')}</Badge>}
+                                {source?.kind === 'native' && <span className="text-xs text-muted">{t('discover.native')}</span>}
                                 {isBest && <Badge tone="green">{t('discover.compareBest')}</Badge>}
                             </div>
                             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-faint">{detail}</div>

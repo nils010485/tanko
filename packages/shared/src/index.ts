@@ -2,6 +2,8 @@
  * Shared DTO types between the server (REST/WS) and the dashboard.
  */
 
+export { normalizeTitle, titleScorer } from './search.js';
+
 export interface SourceDto {
     id: string;
     label: string;

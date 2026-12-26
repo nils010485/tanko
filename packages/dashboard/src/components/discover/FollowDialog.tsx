@@ -23,6 +23,7 @@ export function FollowDialog({
     const { t } = useI18n();
     return (
         <Modal
+            ariaLabel={t('discover.followChoiceTitle', { title: followTarget.title })}
             overlayClassName="z-[70] bg-black/70"
             panelClassName="w-full max-w-md rounded-xl border border-line bg-surface p-5 shadow-xl shadow-black/50"
             onClose={onClose}

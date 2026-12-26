@@ -27,7 +27,7 @@ export function LibrarySkeleton({ view }: { view: ViewMode }) {
             {['sk-a', 'sk-b', 'sk-c', 'sk-d', 'sk-e', 'sk-f', 'sk-g', 'sk-h', 'sk-i', 'sk-j'].map(key => (
                 <Card key={key} className="overflow-hidden">
                     <Skeleton className="aspect-[2/3] w-full" />
-                    <div className="space-y-2.5 p-3">
+                    <div className="h-[84px] space-y-2.5 p-3">
                         <Skeleton className="h-4 w-2/3" />
                         <Skeleton className="h-3 w-1/2" />
                     </div>

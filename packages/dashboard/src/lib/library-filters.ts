@@ -22,7 +22,7 @@ export const GAP_THRESHOLD = 10;
 export const STALE_DAYS = 7;
 export const VIEW_KEY = 'tanko.library.view';
 export const PREFS_KEY = 'tanko.library.prefs';
-const DEFAULT_PREFS: DisplayPrefs = { progress: true, date: true, source: true, missing: true, actions: false };
+const DEFAULT_PREFS: DisplayPrefs = { progress: true, date: true, source: true, missing: true, actions: true };
 
 function missingCount(entry: LibraryEntryDto): number {
     return Math.max(0, entry.chapterCount - entry.downloadedCount);
@@ -54,11 +54,11 @@ export function progressTone(entry: LibraryEntryDto): 'orange' | 'green' {
 /** Column classes per grid view (kept literal for Tailwind's scanner). */
 const GRID_CLASSES: Record<Exclude<ViewMode, 'list'>, string> = {
     grid: 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5',
-    'grid-compact': 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7'
+    'grid-compact': 'grid-cols-2 min-[375px]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7'
 };
 
 export function gridClassName(view: Exclude<ViewMode, 'list'>): string {
-    return `grid gap-4 ${GRID_CLASSES[view]}`;
+    return `grid items-start gap-3 sm:gap-4 ${GRID_CLASSES[view]}`;
 }
 
 export const FILTER_IDS: FilterId[] = ['new', 'missing', 'gap', 'failing', 'stale', 'migration', 'paused'];

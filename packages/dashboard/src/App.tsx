@@ -4,10 +4,11 @@
  * reloads and can be shared.
  */
 import type { AuthUserDto, BootstrapDto } from '@tanko/shared';
-import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { type ComponentType, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
     IconActivity,
+    IconChevronRight,
     IconDownload,
     IconGlobe,
     IconImport,
@@ -55,6 +56,15 @@ const NAV_SECTIONS: Array<{ labelKey: 'nav.sectionRead' | 'nav.sectionManage'; t
 
 const TAB_IDS = Object.keys(TAB_ICONS) as Tab[];
 
+function Brand({ compact = false }: { compact?: boolean }) {
+    return (
+        <div className={`flex items-center gap-2 font-display font-extrabold tracking-[-.045em] text-[#fff4e6] ${compact ? 'text-xl' : 'text-[25px]'}`}>
+            <img src="/kitsune.svg" alt="" width={compact ? 34 : 44} height={compact ? 34 : 44} />
+            Tanko
+        </div>
+    );
+}
+
 export default function App() {
     const [boot, setBoot] = useState<BootstrapDto | null | undefined>(undefined);
     const { t } = useI18n();
@@ -82,28 +92,20 @@ export default function App() {
         const returnTo = `${window.location.pathname}${window.location.hash}`;
         const loginHref = `/auth/login?returnTo=${encodeURIComponent(returnTo.startsWith('/') ? returnTo : '/')}`;
         return (
-            <div className="flex min-h-screen items-center justify-center bg-canvas px-4">
-                <div className="w-full max-w-sm space-y-6 rounded-2xl border border-line bg-surface/60 p-6 shadow-2xl">
-                    <div className="flex items-center gap-3">
-                        <div className="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-accent font-display text-xl font-extrabold text-canvas shadow-lg shadow-accent/25">
-                            単
-                        </div>
-                        <div>
-                            <div className="font-display text-lg font-bold tracking-tight">Tanko</div>
-                            <div className="text-[11px] font-semibold uppercase tracking-widest text-faint">{t('app.tagline')}</div>
-                        </div>
-                    </div>
-                    <p className="text-sm text-muted">{t('auth.subtitle')}</p>
+            <div className="sign-in flex min-h-dvh items-center justify-center px-5 py-10">
+                <div className="w-full max-w-sm animate-rise space-y-6 rounded-2xl border border-white/10 bg-[#181513]/95 p-6 shadow-2xl shadow-black/40 sm:p-8">
+                    <Brand />
+                    <p className="text-sm leading-relaxed text-[#d0c8bf]">{t('auth.subtitle')}</p>
                     {authError && (
-                        <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                        <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
                             {authError === 'forbidden' ? t('auth.errorForbidden') : t('auth.errorFailed')}
                         </div>
                     )}
                     <a
                         href={loginHref}
-                        className="flex w-full items-center justify-center rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-canvas transition hover:opacity-90"
+                        className="group flex min-h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-accent px-4 py-2.5 text-sm font-semibold text-canvas transition hover:bg-accent-soft motion-safe:active:scale-[.98]"
                     >
-                        {t('auth.signIn')}
+                        {t('auth.signIn')} <IconChevronRight size={16} className="transition-transform motion-safe:group-hover:translate-x-0.5" />
                     </a>
                 </div>
             </div>
@@ -145,14 +147,28 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
         return () => clearTimeout(timer);
     }, []);
 
-    // close the mobile navigation with Escape
+    const drawer = useRef<HTMLElement>(null);
+    const menuButton = useRef<HTMLButtonElement>(null);
+    const content = useRef<HTMLDivElement>(null);
     useEffect(() => {
         if (!navOpen) return;
+        const main = content.current;
+        const opener = menuButton.current;
+        if (main) main.inert = true;
+        drawer.current?.querySelector<HTMLElement>('[aria-current]')?.focus();
+        const desktop = window.matchMedia('(min-width: 1024px)');
+        const close = () => setNavOpen(false);
+        desktop.addEventListener('change', close);
         const onKey = (event: KeyboardEvent) => {
             if (event.key === 'Escape') setNavOpen(false);
         };
         document.addEventListener('keydown', onKey);
-        return () => document.removeEventListener('keydown', onKey);
+        return () => {
+            document.removeEventListener('keydown', onKey);
+            desktop.removeEventListener('change', close);
+            if (main) main.inert = false;
+            opener?.focus({ preventScroll: true });
+        };
     }, [navOpen]);
 
     const navigate = useCallback(
@@ -218,46 +234,41 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
             <button
                 key={id}
                 type="button"
+                aria-current={tab === id ? 'page' : undefined}
                 onClick={() => navigate(id)}
-                className={`relative flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
-                    tab === id ? 'bg-surface font-medium text-fg' : 'text-muted hover:bg-surface/60 hover:text-fg'
+                className={`relative flex h-10 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors ${
+                    tab === id ? 'bg-accent/10 font-semibold text-accent-soft' : 'text-muted hover:bg-surface/60 hover:text-fg'
                 }`}
             >
-                {tab === id && <span className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-accent" />}
-                <Icon size={16} className={`shrink-0 ${tab === id ? 'text-accent-soft' : ''}`} />
+                <Icon size={17} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate text-left">{t(`nav.${id}`)}</span>
                 {navBadge(id)}
             </button>
         );
     };
 
-    const logo = (
-        <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 flex-none items-center justify-center rounded-xl bg-accent font-display text-lg font-extrabold text-canvas shadow-lg shadow-accent/25">
-                単
-            </div>
-            <div className="min-w-0">
-                <div className="font-display text-base font-bold leading-tight tracking-tight">Tanko</div>
-                <div className="text-[10px] font-semibold uppercase tracking-widest text-faint">{t('app.tagline')}</div>
-            </div>
-        </div>
-    );
-
     return (
         <div className="flex min-h-screen">
-            {navOpen && (
-                // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: click-outside backdrop; the navigation also closes with Escape (document listener above)
-                <div className="fixed inset-0 z-30 animate-fade-in bg-black/60 lg:hidden" onClick={() => setNavOpen(false)} />
-            )}
+            <button
+                type="button"
+                aria-label={t('common.close')}
+                tabIndex={-1}
+                className={`fixed inset-0 z-30 bg-black/60 transition-[opacity,visibility] duration-200 lg:hidden ${navOpen ? 'opacity-100' : 'pointer-events-none invisible opacity-0'}`}
+                onClick={() => setNavOpen(false)}
+            />
 
             <aside
-                className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-none flex-col border-r border-line bg-canvas transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${navOpen ? 'translate-x-0' : '-translate-x-full'}`}
+                ref={drawer}
+                id="navigation"
+                className={`fixed inset-y-0 left-0 z-40 flex w-60 flex-none flex-col border-r border-line bg-[#171513] transition-[translate,visibility] duration-240 lg:visible lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${navOpen ? 'translate-x-0' : 'invisible -translate-x-full'}`}
             >
-                <div className="px-5 pb-5 pt-6">{logo}</div>
+                <div className="px-4 py-5">
+                    <Brand />
+                </div>
                 <nav className="flex-1 overflow-y-auto px-3">
                     {NAV_SECTIONS.map(section => (
                         <div key={section.labelKey} className="pb-2">
-                            <div className="px-3 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-widest text-faint">{t(section.labelKey)}</div>
+                            <div className="px-3 pb-2 pt-4 text-[10px] font-semibold uppercase tracking-widest text-faint">{t(section.labelKey)}</div>
                             <div className="space-y-0.5">{section.tabs.map(navButton)}</div>
                         </div>
                     ))}
@@ -290,7 +301,7 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
                 </div>
             </aside>
 
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div ref={content} className="flex min-w-0 flex-1 flex-col">
                 {offlineReady && !live.connected && (
                     <div className="flex animate-fade-in items-center justify-center gap-2 border-b border-accent/30 bg-accent/10 px-4 py-2 text-xs text-accent-soft">
                         <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-accent" />
@@ -300,19 +311,16 @@ function DashboardShell({ user, onLogout }: { user?: AuthUserDto; onLogout?: () 
                 <header className="flex items-center gap-3 border-b border-line px-4 py-3 lg:hidden">
                     <button
                         type="button"
+                        ref={menuButton}
+                        aria-expanded={navOpen}
+                        aria-controls="navigation"
                         onClick={() => setNavOpen(true)}
                         aria-label={t('app.openMenu')}
-                        className="rounded-lg p-1.5 text-muted hover:bg-surface hover:text-fg"
+                        className="tap-target grid place-items-center rounded-lg p-1.5 text-muted hover:bg-surface hover:text-fg"
                     >
                         <IconMenu size={18} />
                     </button>
-                    <div className="flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-accent font-display text-sm font-extrabold text-canvas">
-                        単
-                    </div>
-                    <div className="min-w-0 font-display text-base font-bold tracking-tight">
-                        Tanko
-                        <span className="ml-2 inline-block max-w-full truncate align-middle text-sm font-normal text-faint">{activeLabel}</span>
-                    </div>
+                    <Brand compact />
                     <span className="ml-auto">{connectionDot}</span>
                 </header>
 

@@ -380,7 +380,9 @@ export default function Downloads({
                             <span className="truncate text-sm text-faint">- {job.chapterTitle}</span>
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-faint">
-                            {statusBadge(job.status, t)}
+                            <span key={job.status} className="inline-flex animate-pop">
+                                {statusBadge(job.status, t)}
+                            </span>
                             {job.status === 'failed' && (job.autoRetries ?? 0) > 0 && (
                                 <>
                                     <span>·</span>

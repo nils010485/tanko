@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/index.js';
 import { api } from '../lib/api.js';
 import { confirmMigrationSuggestion } from '../lib/entry-actions.js';
-import { useEscapeKey } from '../lib/hooks.js';
+
 import { Cover } from './Cover.js';
 import { IconAlert, IconCheck, IconChevronDown, IconUndo, IconX } from './icons.js';
 import { useToast } from './toast.js';
@@ -164,8 +164,6 @@ export function MigrationModal({
         }
         lock(null);
     };
-
-    useEscapeKey(onClose, open && !busy);
 
     // keyboard triage: Enter migrates, X dismisses, P/→ skips to the next one
     useEffect(() => {

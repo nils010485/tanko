@@ -12,18 +12,18 @@ import {
     DuplicateDialog,
     FollowDialog,
     GlobalResults,
-    healthDot,
-    MangaResultCard,
+    SearchBox,
+    SearchResults,
     SourcePicker
 } from '../components/discover/index.js';
-import { IconAlert, IconEyeOff, IconGitHub, IconGlobe, IconRefresh, IconSearch, IconX } from '../components/icons.js';
+import { IconAlert, IconEyeOff, IconGitHub, IconRefresh, IconSearch, IconSliders, IconX } from '../components/icons.js';
 import { PagePreview } from '../components/PagePreview.js';
 import { useToast } from '../components/toast.js';
-import { Badge, Button, Card, EmptyState, ErrorDetail, Input, SectionTitle } from '../components/ui.js';
+import { Button, Card, EmptyState, ErrorDetail, Spinner } from '../components/ui.js';
 import { useI18n } from '../i18n/index.js';
 import { api, apiErrorText, RequestError } from '../lib/api.js';
-import { useEscapeKey, useOnSourcesVersion, useUnmounted } from '../lib/hooks.js';
-import { hideBrokenSources, recheckAllSources, sourceRank, statusLabel } from '../lib/sources.js';
+import { useOnSourcesVersion, useUnmounted } from '../lib/hooks.js';
+import { hideBrokenSources, recheckAllSources, sourceRank } from '../lib/sources.js';
 import { safeStorage } from '../lib/storage.js';
 
 /** Canonical URL of a search result, when the connector exposes one (some use
@@ -108,7 +108,7 @@ export default function Discover({
     const [hidingBroken, setHidingBroken] = useState(false);
 
     const [query, setQuery] = useState('');
-    const [results, setResults] = useState<MangaDto[] | null>(null);
+    const [results, setResults] = useState<{ query: string; mangas: MangaDto[] } | null>(null);
     /** Truncation signals of the last single-source search (display cap, language drops). */
     const [resultMeta, setResultMeta] = useState<{ total: number; hiddenByLanguage: number } | null>(null);
     const [searching, setSearching] = useState(false);
@@ -126,11 +126,10 @@ export default function Discover({
     const searchSeq = useRef(0);
     /** Aborts the in-flight single-source fetch (stop button, replace, unmount). */
     const searchAbort = useRef<AbortController | null>(null);
-    /** Recent committed searches (suggestions) and the query-input focus state. */
-    const [history, setHistory] = useState<string[]>(() => loadHistory());
-    const [suggestOpen, setSuggestOpen] = useState(false);
+    const [history, setHistory] = useState<string[]>(loadHistory);
+
     const searchInputRef = useRef<HTMLInputElement>(null);
-    const searchWrapRef = useRef<HTMLDivElement>(null);
+
     const [selected, setSelected] = useState<MangaDto | null>(null);
     const [selectedInstances, setSelectedInstances] = useState<MangaDto[]>([]);
     const [chapters, setChapters] = useState<ChapterDto[] | null>(null);
@@ -165,7 +164,6 @@ export default function Discover({
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
                 event.preventDefault();
                 searchInputRef.current?.focus();
-                setSuggestOpen(true);
             }
         };
         document.addEventListener('keydown', onKey);
@@ -180,9 +178,10 @@ export default function Discover({
 
     // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only deep-link run; runSearch would retrigger it
     useEffect(() => {
+        let active = true;
         refreshSources()
             .then(list => {
-                if (unmounted.current) return;
+                if (!active) return;
                 const visible = list.filter(source => !source.hidden);
                 const lastUsed = safeStorage.get(LAST_SOURCE_KEY);
                 const preferred =
@@ -204,7 +203,12 @@ export default function Discover({
                     }
                 }
             })
-            .catch((error: unknown) => toast.error((error as Error).message));
+            .catch((error: unknown) => {
+                if (active) toast.error((error as Error).message);
+            });
+        return () => {
+            active = false;
+        };
     }, [refreshSources, toast]);
 
     // pre-mark series already in the library: cards show "In library" right away
@@ -225,18 +229,15 @@ export default function Discover({
 
     useOnSourcesVersion(sourcesVersion, refreshSources);
     useEffect(() => {
-        if (!comboOpen && !suggestOpen) return undefined;
+        if (!comboOpen) return;
         const onClick = (event: MouseEvent) => {
-            if (comboOpen && comboRef.current && !comboRef.current.contains(event.target as Node)) {
+            if (comboRef.current && !comboRef.current.contains(event.target as Node)) {
                 setComboOpen(false);
-            }
-            if (suggestOpen && searchWrapRef.current && !searchWrapRef.current.contains(event.target as Node)) {
-                setSuggestOpen(false);
             }
         };
         document.addEventListener('mousedown', onClick);
         return () => document.removeEventListener('mousedown', onClick);
-    }, [comboOpen, suggestOpen]);
+    }, [comboOpen]);
 
     // stop the global-search polling loop and the server-side fan-out on unmount
     // biome-ignore lint/correctness/useExhaustiveDependencies: unmount-only cleanup; the helpers read refs
@@ -252,24 +253,6 @@ export default function Discover({
             }
         };
     }, []);
-    const closeTopModal = useCallback(() => {
-        if (preview !== null || previewLoading) {
-            previewSeq.current++;
-            setPreview(null);
-            setPreviewLoading(false);
-        } else if (duplicate !== null) {
-            setDuplicate(null);
-        } else if (followTarget !== null) {
-            setFollowTarget(null);
-        } else if (compare !== null) {
-            setCompare(null);
-        } else if (selected !== null) {
-            chaptersSeq.current++;
-            setSelected(null);
-        }
-    }, [preview, previewLoading, duplicate, followTarget, compare, selected]);
-    useEscapeKey(closeTopModal, selected !== null || preview !== null || previewLoading || followTarget !== null || duplicate !== null || compare !== null);
-
     const matchingSources = useMemo(() => {
         const base = showHidden ? sources : sources.filter(source => !source.hidden);
         const needle = sourceQuery.trim().toLowerCase();
@@ -338,7 +321,7 @@ export default function Discover({
         try {
             const { mangas, total, hiddenByLanguage } = await api.search(searchedSource, searched, controller.signal);
             if (seq !== searchSeq.current) return; // a newer search replaced this one
-            setResults(mangas);
+            setResults({ query: searched, mangas });
             setResultMeta({ total, hiddenByLanguage });
         } catch (error) {
             if (seq !== searchSeq.current) return; // aborted or replaced: not an error to show
@@ -462,39 +445,41 @@ export default function Discover({
             incrementalTimer.current = null;
         }
     };
+    const resetSearch = () => {
+        cancelIncremental();
+        stopSearch();
+        setResults(null);
+        setResultMeta(null);
+        setGlobalStatus(null);
+        setGlobalError('');
+        setSearchError('');
+    };
+
     // incremental search: typing in "this source" scope auto-searches after a
     // short debounce (explicitQuery keeps the freshest value, not the stale
     // state closure); the global fan-out stays explicit (Enter only)
     const onQueryInput = (value: string) => {
         setQuery(value);
-        cancelIncremental();
-        if (!value.trim()) {
+        const trimmed = value.trim();
+        if (!trimmed) {
+            resetSearch();
             syncSearchUrl('');
+            return;
         }
-        if (scope === 'source' && sourceId && value.trim().length >= 2) {
+        cancelIncremental();
+        if (scope === 'source' && sourceId && trimmed.length >= 2) {
             incrementalTimer.current = setTimeout(() => {
                 incrementalTimer.current = null;
                 void runSearch(value);
             }, 400);
         }
     };
-    const runScopedSearchNow = () => {
-        cancelIncremental();
-        const committed = query.trim();
-        if (committed) {
-            setHistory(recordHistory(committed));
-            syncSearchUrl(committed);
-        }
-        runScopedSearch();
-    };
-    const runFromSuggestion = (value: string) => {
-        setSuggestOpen(false);
+    const submitSearch = (value: string) => {
         setQuery(value);
         cancelIncremental();
         setHistory(recordHistory(value));
         syncSearchUrl(value);
-        // the explicit value avoids the stale-state closure in both scopes (runGlobalSearch also reads `query`)
-        void (scope === 'global' ? runGlobalSearch(value) : runSearch(value));
+        void runScopedSearch(value);
     };
 
     const suggestions = useMemo(() => {
@@ -503,21 +488,33 @@ export default function Discover({
         return list.slice(0, 6);
     }, [history, query]);
 
+    const sourceResults = useMemo(
+        () =>
+            results?.mangas.map(manga => ({
+                key: `${manga.sourceId}:${manga.id}`,
+                manga,
+                instances: [manga],
+                sourceLabel: currentSource?.label ?? manga.sourceId,
+                alsoOn: []
+            })) ?? [],
+        [results, currentSource]
+    );
+
     // honesty note above the results grid: display cap + preferred-language drops
     const truncationNote = useMemo(() => {
         const total = resultMeta?.total ?? 0;
         const hidden = resultMeta?.hiddenByLanguage ?? 0;
-        if (!results || results.length === 0 || (total <= results.length && hidden <= 0)) {
+        if (sourceResults.length === 0 || (total <= sourceResults.length && hidden <= 0)) {
             return null;
         }
         return (
             <p className="mb-3 text-xs text-faint">
-                {total > results.length ? t('discover.resultsTruncated', { shown: results.length, total }) : null}
-                {total > results.length && hidden > 0 ? ' · ' : null}
+                {total > sourceResults.length ? t('discover.resultsTruncated', { shown: sourceResults.length, total }) : null}
+                {total > sourceResults.length && hidden > 0 ? ', ' : null}
                 {hidden > 0 ? t('discover.resultsHiddenByLanguage', { n: hidden }) : null}
             </p>
         );
-    }, [results, resultMeta, t]);
+    }, [sourceResults, resultMeta, t]);
 
     const openChapters = async (manga: MangaDto, instances: MangaDto[] = [manga]) => {
         const seq = ++chaptersSeq.current;
@@ -673,9 +670,25 @@ export default function Discover({
 
     return (
         <div className="space-y-6">
-            <SectionTitle
-                right={
-                    <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-[26px] font-bold leading-tight sm:text-3xl">{t('discover.title')}</h2>
+                <details
+                    className="relative"
+                    onBlur={event => {
+                        if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+                    }}
+                    onKeyDown={event => {
+                        if (event.key === 'Escape') {
+                            event.currentTarget.open = false;
+                            event.currentTarget.querySelector('summary')?.focus();
+                        }
+                    }}
+                >
+                    <summary className="flex list-none items-center gap-2 rounded-lg px-2 py-2 text-[13px] text-muted hover:bg-surface hover:text-fg">
+                        <IconSliders size={15} />
+                        {t('nav.sources')}
+                    </summary>
+                    <div className="absolute right-0 z-30 mt-2 grid w-64 gap-2 rounded-xl border border-line bg-card p-3 shadow-xl animate-menu-in">
                         <a
                             href="https://github.com/nils010485/tanko"
                             target="_blank"
@@ -692,162 +705,97 @@ export default function Discover({
                             <IconRefresh size={14} /> {t('discover.recheckAll')}
                         </Button>
                     </div>
-                }
-            >
-                {t('discover.title')}
-            </SectionTitle>
-
-            {/* Unified search bar: source picker, query, scope toggle and a compact icon button on one row */}
-            <Card className="p-4">
-                <div className="flex flex-wrap items-center gap-2">
-                    <SourcePicker
-                        sources={sources}
-                        visibleSources={visibleSources}
-                        moreCount={matchingSources.length - visibleSources.length}
-                        currentSource={currentSource}
-                        sourceId={sourceId}
-                        sourceQuery={sourceQuery}
-                        comboOpen={comboOpen}
-                        showHidden={showHidden}
-                        hiddenCount={hiddenCount}
-                        onToggle={() => {
-                            setComboOpen(open => !open);
-                            setSourceQuery('');
-                        }}
-                        onQuery={setSourceQuery}
-                        dimmed={scope === 'global'}
-                        comboRef={comboRef}
-                        onPick={source => {
-                            cancelIncremental();
-                            setSourceId(source.id);
-                            rememberSource(source.id);
-                            setComboOpen(false);
-                            setScope('source');
-                        }}
-                        onToggleShowHidden={() => setShowHidden(value => !value)}
-                    />
-
-                    <div className="relative min-w-56 flex-1" ref={searchWrapRef}>
-                        <IconSearch size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-                        <Input
-                            className="w-full pl-9"
-                            value={query}
-                            onChange={onQueryInput}
-                            onEnter={runScopedSearchNow}
-                            placeholder={t('discover.searchPlaceholder')}
-                            inputRef={searchInputRef}
-                            onFocus={() => setSuggestOpen(true)}
-                        />
-                        {suggestOpen && suggestions.length > 0 && (
-                            <div
-                                role="listbox"
-                                aria-label={t('discover.searchHistory')}
-                                className="absolute z-20 mt-1 w-full origin-top animate-menu-in overflow-hidden rounded-lg border border-line bg-card shadow-xl shadow-black/40"
+                </details>
+            </div>
+            <div className="space-y-3">
+                <SearchBox
+                    query={query}
+                    onChange={onQueryInput}
+                    onSearch={submitSearch}
+                    onStop={() => {
+                        cancelIncremental();
+                        stopSearch();
+                    }}
+                    running={searching || globalSearching}
+                    disabled={scope === 'source' && !sourceId}
+                    suggestions={suggestions}
+                    inputRef={searchInputRef}
+                />
+                <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex h-10 items-center rounded-[10px] border border-line bg-surface p-1 max-sm:w-full">
+                        {(['global', 'source'] as const).map(mode => (
+                            <button
+                                key={mode}
+                                type="button"
+                                aria-pressed={scope === mode}
+                                className="h-full flex-1 whitespace-nowrap rounded-md px-3 text-[13px] text-muted hover:text-fg aria-pressed:bg-accent/10 aria-pressed:font-medium aria-pressed:text-accent-soft"
+                                onClick={() => {
+                                    if (scope === mode) return;
+                                    resetSearch();
+                                    setComboOpen(false);
+                                    setScope(mode);
+                                }}
                             >
-                                {suggestions.map(item => (
-                                    <button
-                                        key={item}
-                                        type="button"
-                                        role="option"
-                                        aria-selected={false}
-                                        onClick={() => runFromSuggestion(item)}
-                                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-line"
-                                    >
-                                        <IconSearch size={13} className="flex-none text-faint" />
-                                        <span className="truncate">{item}</span>
-                                    </button>
-                                ))}
-                            </div>
-                        )}
+                                {t(mode === 'global' ? 'discover.scopeGlobalShort' : 'discover.scopeSource')}
+                            </button>
+                        ))}
                     </div>
-
-                    {/* scope: this source vs everywhere - compact segmented control */}
-                    <div className="flex h-10 items-center rounded-lg border border-line bg-canvas/60 p-0.5 text-xs">
-                        <button
-                            type="button"
-                            onClick={() => setScope('source')}
-                            title={t('discover.scopeSource')}
-                            className={`h-full rounded-md px-2.5 transition-colors ${scope === 'source' ? 'bg-line font-medium text-fg' : 'text-muted hover:text-fg'}`}
-                        >
-                            {t('discover.scopeSource')}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setScope('global')}
-                            title={t('discover.scopeGlobal')}
-                            className={`flex h-full items-center gap-1.5 rounded-md px-2.5 transition-colors ${scope === 'global' ? 'bg-line font-medium text-fg' : 'text-muted hover:text-fg'}`}
-                        >
-                            <IconGlobe size={13} /> {t('discover.scopeGlobalShort')}
-                        </button>
-                    </div>
-
-                    {/* compact icon button - search, or stop while one is running (Enter also runs the search) */}
-                    {searching || globalSearching ? (
-                        <button
-                            type="button"
-                            onClick={stopSearch}
-                            title={t('discover.searchStop')}
-                            className="flex h-10 w-10 flex-none items-center justify-center rounded-lg bg-red-500/80 text-canvas transition-colors hover:bg-red-500"
-                        >
-                            <IconX size={16} />
-                        </button>
-                    ) : (
-                        <button
-                            type="button"
-                            onClick={runScopedSearchNow}
-                            disabled={!query.trim() || (scope === 'source' && !sourceId)}
-                            title={t('discover.searchButton')}
-                            className="flex h-10 w-10 flex-none items-center justify-center rounded-lg bg-accent text-canvas transition-colors hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                            <IconSearch size={16} />
-                        </button>
+                    {scope === 'source' && (
+                        <SourcePicker
+                            sources={sources}
+                            visibleSources={visibleSources}
+                            moreCount={matchingSources.length - visibleSources.length}
+                            currentSource={currentSource}
+                            sourceId={sourceId}
+                            sourceQuery={sourceQuery}
+                            comboOpen={comboOpen}
+                            showHidden={showHidden}
+                            hiddenCount={hiddenCount}
+                            onToggle={() => {
+                                setComboOpen(open => !open);
+                                setSourceQuery('');
+                            }}
+                            onQuery={setSourceQuery}
+                            comboRef={comboRef}
+                            onPick={source => {
+                                cancelIncremental();
+                                setSourceId(source.id);
+                                rememberSource(source.id);
+                                setComboOpen(false);
+                                comboRef.current?.querySelector('button')?.focus();
+                                if (source.id !== sourceId) {
+                                    resetSearch();
+                                    if (query.trim()) void runSearch(query, source.id);
+                                }
+                            }}
+                            onToggleShowHidden={() => setShowHidden(value => !value)}
+                        />
                     )}
                 </div>
-
-                {currentSource && scope === 'source' && (
-                    <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-faint">
-                        {healthDot(currentSource.health, t)}
-                        <span>
-                            {statusLabel(currentSource.health, t)}
-                            {currentSource.health === 'ok' && currentSource.healthLatencyMs ? ` · ${currentSource.healthLatencyMs} ms` : ''}
-                        </span>
-                        {(currentSource.tags?.length ?? 0) > 0 && (
-                            <span className="ml-2 flex flex-wrap items-center gap-1.5 border-l border-faint pl-4">
-                                {currentSource.tags.slice(0, 4).map((tag: string) => (
-                                    <Badge key={tag}>{tag}</Badge>
-                                ))}
-                            </span>
-                        )}
-                    </div>
-                )}
-            </Card>
-
+            </div>
+            {(searching || (globalSearching && !globalStatus)) && (
+                <div role="status" className="flex items-center gap-2 text-sm text-muted">
+                    <Spinner />
+                    {t('common.loading')}
+                </div>
+            )}
             {searchError && <ErrorCard error={searchError} onDismiss={() => setSearchError('')} />}
             {results === null && !globalStatus && !searching && !globalSearching && !searchError && !globalError && (
                 <EmptyState title={t('discover.startTitle')} hint={t('discover.startHint')} icon={<IconSearch size={28} />} />
             )}
 
-            {results && results.length === 0 && <EmptyState title={t('discover.noResults')} hint={t('discover.noResultsHint')} />}
-            {results && results.length > 0 && (
+            {results && sourceResults.length === 0 && <EmptyState title={t('discover.noResults')} hint={t('discover.noResultsHint')} />}
+            {results && sourceResults.length > 0 && (
                 <>
                     {truncationNote}
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                        {results.map(manga => {
-                            const key = `${manga.sourceId}:${manga.id}`;
-                            return (
-                                <MangaResultCard
-                                    key={key}
-                                    manga={manga}
-                                    sourceLabel={currentSource?.label ?? manga.sourceId}
-                                    isAdded={added.has(key)}
-                                    isAdding={addingKey === key}
-                                    followDisabled={addingKey !== null}
-                                    onChapters={openChapters}
-                                    onFollow={openFollowChoice}
-                                />
-                            );
-                        })}
-                    </div>
+                    <SearchResults
+                        query={results.query}
+                        results={sourceResults}
+                        added={added}
+                        addingKey={addingKey}
+                        onChapters={openChapters}
+                        onFollow={openFollowChoice}
+                    />
                 </>
             )}
 
@@ -861,7 +809,6 @@ export default function Discover({
                     addingKey={addingKey}
                     showMisses={showMisses}
                     onToggleMisses={() => setShowMisses(open => !open)}
-                    onStop={stopGlobalSearch}
                     onChapters={openChapters}
                     onFollow={openFollowChoice}
                     onCompare={setCompare}
@@ -878,7 +825,10 @@ export default function Discover({
                     added={added}
                     addingKey={addingKey}
                     onOpenSeries={id => onOpenSeries?.(id)}
-                    onClose={() => setSelected(null)}
+                    onClose={() => {
+                        chaptersSeq.current++;
+                        setSelected(null);
+                    }}
                     onFollow={openFollowChoice}
                     onChaptersOf={manga => void openChapters(manga, selectedInstances)}
                     onPreview={openPreview}

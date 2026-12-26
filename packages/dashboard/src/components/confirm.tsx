@@ -4,7 +4,7 @@
  */
 import type { ReactNode } from 'react';
 import { useI18n } from '../i18n/index.js';
-import { useEscapeKey } from '../lib/hooks.js';
+
 import { Button, Modal } from './ui.js';
 
 export function ConfirmDialog({
@@ -31,7 +31,6 @@ export function ConfirmDialog({
 }) {
     const { t } = useI18n();
     const resolvedConfirmLabel = confirmLabel ?? t('confirm.confirm');
-    useEscapeKey(onCancel, open);
 
     if (!open) return null;
 
@@ -53,7 +52,7 @@ export function ConfirmDialog({
                         {secondaryLabel}
                     </Button>
                 )}
-                <Button small variant={danger ? 'danger' : 'primary'} onClick={onConfirm} autoFocus>
+                <Button small variant={danger ? 'danger' : 'primary'} onClick={onConfirm}>
                     {resolvedConfirmLabel}
                 </Button>
             </div>

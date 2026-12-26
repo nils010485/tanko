@@ -10,10 +10,10 @@
     --color-canvas: #141210;
     --color-surface: #1c1917;
     --color-card: #221f1c;
-    --color-line: #2e2a26;
+    --color-line: #342f2b;
     --color-fg: #f5f1ec;
-    --color-muted: #a8a29e;
-    --color-faint: #8a8178;
+    --color-muted: #b8afa6;
+    --color-faint: #a39a91;
     --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
     --font-display: 'Inter Tight Variable', 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
 
@@ -21,11 +21,13 @@
        `backwards` fill holds the start state during a stagger delay and stops
        applying once the animation ends, so hover transforms keep working. */
     --ease-out-soft: cubic-bezier(0.22, 0.8, 0.24, 1);
-    --animate-fade-in: fade-in 140ms var(--ease-out-soft) backwards;
+    --default-transition-duration: 130ms;
+    --default-transition-timing-function: var(--ease-out-soft);
+    --animate-fade-in: fade-in 220ms var(--ease-out-soft) backwards;
     --animate-rise: rise 200ms var(--ease-out-soft) backwards;
     --animate-pop: pop 180ms var(--ease-out-soft) backwards;
     --animate-dialog-in: zoom-in 160ms var(--ease-out-soft) backwards;
-    --animate-menu-in: zoom-in 120ms var(--ease-out-soft) backwards;
+    --animate-menu-in: zoom-in 160ms var(--ease-out-soft) backwards;
     --animate-toast-in: toast-in 200ms var(--ease-out-soft) backwards;
     --animate-toast-out: toast-out 130ms ease-in forwards;
 }
@@ -39,7 +41,7 @@
 @keyframes rise {
     from {
         opacity: 0;
-        transform: translateY(8px);
+        transform: translateY(5px);
     }
 }
 
@@ -78,7 +80,8 @@
         animation-duration: 0.01ms !important;
         animation-delay: 0ms !important;
         animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
+        transition-duration: 0s !important;
+        scroll-behavior: auto !important;
     }
 }
 
@@ -116,24 +119,95 @@ body {
 }
 
 /* consistent focus rings */
-button:focus-visible,
-input:focus-visible,
-select:focus-visible {
-    outline: 2px solid rgba(255, 106, 61, 0.6);
-    outline-offset: 1px;
+:is(button, input, select, textarea, a, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-accent-soft);
+    outline-offset: 2px;
 }
 
-/* library: hide per-card actions until hover/focus (unless pinned visible) */
-.library-actions-hover .card-actions {
-    opacity: 0;
-    transition: opacity 0.15s;
+@layer base {
+    button:enabled, select:enabled, summary {
+        cursor: pointer;
+    }
+    button, a, input, select {
+        -webkit-tap-highlight-color: transparent;
+    }
+    button {
+        transition: color 130ms, background-color 130ms, border-color 130ms;
+    }
+    h2.font-display {
+        letter-spacing: -.025em;
+    }
 }
-.library-actions-hover article:hover .card-actions,
-.library-actions-hover article:focus-within .card-actions {
-    opacity: 1;
+
+@media (pointer: coarse) {
+    .tap-target {
+        min-width: 36px;
+        min-height: 36px;
+    }
+    input:not([type=checkbox], [type=radio]), select, textarea {
+        font-size: 16px;
+    }
 }
-@media (hover: none) {
-    .library-actions-hover .card-actions {
-        opacity: 1;
+
+.library-card .cover-trigger:focus-visible { outline-offset: -3px; }
+.library-card .card-actions { display: contents; }
+.library-card .card-actions > button,
+.library-card .card-actions + div > button {
+    background: transparent;
+    border: 0;
+    color: var(--color-muted);
+    min-width: 0;
+    height: 34px;
+}
+.library-card .card-actions > button:nth-child(2):enabled {
+    color: var(--color-accent-soft);
+}
+.library-card .card-actions > button:hover:enabled,
+.library-card .card-actions + div > button:hover {
+    color: var(--color-fg);
+    background: #ffffff0d;
+}
+.library-card .card-actions > button svg,
+.library-card .card-actions + div > button svg {
+    width: 16px;
+    height: 16px;
+}
+.library-card .card-actions + div { flex-shrink: 1; min-width: 0; }
+.library-card .card-actions + div > button { max-width: 100%; }
+.library-card .card-actions > button:disabled { opacity: .4; }
+@media (hover: hover) {
+    .library-actions-hover .card-actions,
+    .library-actions-hover .library-card .card-actions > button {
+        transition: opacity .15s, background-color .13s;
+    }
+    .library-actions-hover article:not(:hover, :focus-within) .card-actions,
+    .library-actions-hover .library-card:not(:hover, :focus-within) .card-actions > button {
+        opacity: 0;
+    }
+}
+
+.library-card {
+    transition: border-color 140ms, box-shadow 180ms, translate 180ms var(--ease-out-soft);
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .library-card:hover {
+        translate: 0 -2px;
+        box-shadow: 0 8px 20px #0004;
+    }
+}
+
+body:has(dialog[open]), body:has(#navigation + [inert]) { overflow: hidden; }
+dialog > div:not(.overflow-hidden) { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+@media (pointer:coarse) {
+    dialog button[title], nav button { min-height: 40px; min-width: 40px; }
+}
+
+.sign-in {
+    background: var(--color-canvas) url('/dusk.svg') center / cover no-repeat;
+}
+@media (max-aspect-ratio: 1) {
+    .sign-in {
+        background-position: 84% center;
+        padding-top: min(27vh, 240px);
     }
 }

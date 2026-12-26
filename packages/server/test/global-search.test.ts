@@ -4,7 +4,25 @@
  */
 import type { MangaInfo, SourceAdapter } from '@tanko/core';
 import { describe, expect, it, vi } from 'vitest';
-import { GlobalSearchService, type GlobalSearchTarget } from '../src/sources/global-search.js';
+import { GlobalSearchService, type GlobalSearchTarget, selectSourceSearchResults } from '../src/sources/global-search.js';
+
+it('selects the most relevant alias before limiting the results without bypassing the language filter', () => {
+    const result = selectSourceSearchResults(
+        [
+            { id: '1', title: 'Moon' },
+            { id: '2', title: 'The Night' },
+            { id: '2', title: 'Blue Moon' },
+            { id: '3', title: 'Blue Moon', languages: ['fr'] }
+        ],
+        ['en'],
+        'books',
+        1,
+        'blue moon'
+    );
+    expect(result.total).toBe(2);
+    expect(result.hiddenByLanguage).toBe(1);
+    expect(result.mangas).toEqual([{ id: '2', title: 'Blue Moon', sourceId: 'books' }]);
+});
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 

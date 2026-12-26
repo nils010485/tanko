@@ -2,7 +2,7 @@
  * Small shared UI primitives (dark theme, Tailwind).
  * Colors come from the @theme tokens in index.css (accent, surface, line…).
  */
-import { type ButtonHTMLAttributes, type ReactNode, type Ref, useState } from 'react';
+import { type ButtonHTMLAttributes, type ReactNode, type Ref, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n/index.js';
 import { IconChevronDown } from './icons.js';
 
@@ -13,7 +13,7 @@ export function Card({ children, className = '' }: { children: ReactNode; classN
 export function SectionTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
     return (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="flex flex-wrap items-center gap-2 font-display text-xl font-bold tracking-tight">{children}</h2>
+            <h2 className="flex flex-wrap items-center gap-2 font-display text-2xl font-bold tracking-tight">{children}</h2>
             {right}
         </div>
     );
@@ -41,7 +41,7 @@ export function Badge({ children, tone = 'zinc' }: { children: ReactNode; tone?:
 type ButtonVariant = 'primary' | 'ghost' | 'danger';
 
 const buttonVariants: Record<ButtonVariant, string> = {
-    primary: 'bg-accent text-canvas shadow-lg shadow-accent/20 hover:bg-accent-deep hover:text-white disabled:bg-line disabled:text-faint disabled:shadow-none',
+    primary: 'bg-accent text-canvas font-semibold enabled:hover:bg-accent-soft disabled:bg-line disabled:text-faint',
     ghost: 'border border-line bg-surface text-fg hover:bg-card hover:border-faint disabled:opacity-40',
     danger: 'border border-red-500/40 text-red-400 hover:bg-red-500/10 disabled:opacity-40'
 };
@@ -77,9 +77,15 @@ export function Button({
             autoFocus={autoFocus}
             disabled={disabled || loading}
             onClick={onClick}
-            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition duration-150 active:scale-[0.98] disabled:cursor-not-allowed ${small ? 'px-2.5 py-1 text-xs' : 'px-4 py-2 text-sm'} ${buttonVariants[variant]} ${className}`}
+            aria-busy={loading}
+            className={`tap-target relative inline-flex items-center justify-center whitespace-nowrap rounded-[9px] transition duration-130 motion-safe:enabled:active:scale-[0.98] disabled:cursor-not-allowed ${small ? 'min-h-8 px-2.5 py-1 text-xs' : 'min-h-10 px-4 py-2 text-sm'} ${buttonVariants[variant]} ${className}`}
         >
-            {loading ? <Spinner size={small ? 12 : 14} /> : children}
+            <span className={`inline-flex items-center justify-center gap-1.5 ${loading ? 'opacity-0' : ''}`}>{children}</span>
+            {loading && (
+                <span className="absolute inset-0 grid place-items-center">
+                    <Spinner size={small ? 12 : 14} />
+                </span>
+            )}
         </button>
     );
 }
@@ -91,9 +97,10 @@ export function IconButton({ children, onClick, variant = 'ghost', disabled = fa
             type="button"
             title={title}
             aria-label={title}
+            aria-busy={loading}
             disabled={disabled || loading}
             onClick={onClick}
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition duration-150 active:scale-95 disabled:cursor-not-allowed ${buttonVariants[variant]}`}
+            className={`tap-target inline-flex h-8 w-8 items-center justify-center rounded-lg transition duration-130 motion-safe:enabled:active:scale-95 disabled:cursor-not-allowed ${buttonVariants[variant]}`}
         >
             {loading ? <Spinner size={13} /> : children}
         </button>
@@ -109,7 +116,10 @@ export function ProgressBar({ value, tone = 'orange' }: { value: number; tone?: 
     };
     return (
         <div className="h-1.5 w-full overflow-hidden rounded-full bg-line">
-            <div className={`h-full rounded-full transition-[width] duration-300 ${tones[tone]}`} style={{ width: `${Math.min(100, Math.max(0, value))}%` }} />
+            <div
+                className={`h-full origin-left rounded-full transition-[transform,background-color] duration-260 ${tones[tone]}`}
+                style={{ transform: `scaleX(${Math.min(100, Math.max(0, value)) / 100})` }}
+            />
         </div>
     );
 }
@@ -134,7 +144,7 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
 }
 
 const fieldClasses =
-    'max-w-full rounded-xl border border-line bg-surface px-3 py-2 text-sm text-fg outline-none transition-colors placeholder:text-faint focus:border-accent/60';
+    'max-w-full rounded-[10px] border border-line bg-surface px-3 py-2 text-sm text-fg outline-none transition-colors placeholder:text-faint focus:border-accent/60';
 
 export function Input({
     value,
@@ -168,7 +178,7 @@ export function Input({
             onChange={event => onChange(event.target.value)}
             onFocus={onFocus}
             onKeyDown={event => {
-                if (event.key === 'Enter' && onEnter) {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && onEnter) {
                     event.preventDefault();
                     onEnter();
                 }
@@ -279,22 +289,44 @@ export function Modal({
     onClose: () => void;
     overlayClassName: string;
     panelClassName: string;
-    ariaLabel?: string;
+    ariaLabel: string;
 }) {
+    const ref = useRef<HTMLDialogElement>(null);
+    useLayoutEffect(() => {
+        const dialog = ref.current;
+        if (!dialog) return;
+        dialog.showModal();
+        return () => dialog.close();
+    }, []);
+    const dismiss = () => {
+        const dialog = ref.current;
+        if (!dialog || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            onClose();
+            return;
+        }
+        const fade = dialog.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 120, easing: 'ease-out' });
+        fade.onfinish = () => {
+            if (dialog.open) onClose();
+        };
+    };
     return (
-        // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: click-outside backdrop; every dialog also closes with Escape (handled by the caller)
-        <div
-            className={`fixed inset-0 flex items-center justify-center p-4 backdrop-blur-sm animate-fade-in ${overlayClassName}`}
+        <dialog
+            ref={ref}
+            aria-label={ariaLabel}
+            className={`fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none items-center justify-center p-4 text-fg backdrop:bg-transparent backdrop-blur-sm open:flex animate-fade-in ${overlayClassName}`}
+            onKeyDown={event => {
+                if (event.key === 'Escape') event.stopPropagation();
+            }}
+            onCancel={event => {
+                event.preventDefault();
+                dismiss();
+            }}
             onClick={event => {
-                if (event.target === event.currentTarget) {
-                    onClose();
-                }
+                if (event.target === event.currentTarget) dismiss();
             }}
         >
-            <div role="dialog" aria-modal="true" aria-label={ariaLabel} className={`animate-dialog-in ${panelClassName}`}>
-                {children}
-            </div>
-        </div>
+            <div className={`animate-dialog-in ${panelClassName}`}>{children}</div>
+        </dialog>
     );
 }
 

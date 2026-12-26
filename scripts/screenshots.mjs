@@ -134,6 +134,7 @@ const SEARCH = [
 ];
 
 const ROUTES = {
+    'GET /api/bootstrap': { authEnabled: false },
     'GET /api/library': LIBRARY,
     'GET /api/library/covers/status': { enabled: true, running: false, total: 5, done: 5, failed: 0, skipped: 0 },
     'GET /api/downloads': { jobs: [], total: 0, counts: {} },
@@ -238,15 +239,11 @@ async function shot(name, hash, prepare) {
 await shot('library.png', '/library', page => page.waitForSelector('article', { timeout: 15000 }));
 
 await shot('discover.png', '/discover', async page => {
-    await page.waitForSelector('main div.relative > button', { timeout: 15000 });
-    await page.click('main div.relative > button'); // open the source picker
-    await page.evaluate(() => {
-        [...document.querySelectorAll('button')].find(btn => btn.textContent.includes('Digital Comic Museum'))?.click();
-    });
-    await page.type('main input', 'planet');
-    await page.evaluate(() => {
-        [...document.querySelectorAll('button')].find(btn => `${btn.textContent} ${btn.title}`.match(/Search|Rechercher/))?.click();
-    });
+    await page.waitForSelector('main button[aria-haspopup="listbox"]', { timeout: 15000 });
+    await page.click('main button[aria-haspopup="listbox"]');
+    await page.click('#source-picker-list-opt-dcm');
+    await page.type('main input[role="combobox"]', 'planet');
+    await page.keyboard.press('Enter');
     await page.waitForFunction(() => document.querySelectorAll('main .grid img').length >= 6, { timeout: 15000 });
 });
 

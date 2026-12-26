@@ -1,10 +1,11 @@
 import type { GlobalSearchStatusDto, MangaDto } from '@tanko/shared';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useMemo } from 'react';
 import type { TFunction } from '../../i18n/index.js';
 import { useI18n } from '../../i18n/index.js';
-import { IconChevronDown, IconSquare } from '../icons.js';
-import { Badge, Button, Card, EmptyState, ProgressBar, Select, Skeleton, Spinner } from '../ui.js';
-import { MangaResultCard } from './MangaResultCard.js';
+import { mergeTitles } from '../../lib/search-results.js';
+import { IconChevronDown } from '../icons.js';
+import { Badge, Card, EmptyState, ProgressBar, Skeleton, Spinner } from '../ui.js';
+import { SearchResults } from './SearchResults.js';
 
 /** i18n key for each failed global-search status ('ok' groups show counts instead). */
 const GLOBAL_STATUS_KEYS: Record<'error' | 'timeout' | 'skipped', Parameters<TFunction>[0]> = {
@@ -13,13 +14,6 @@ const GLOBAL_STATUS_KEYS: Record<'error' | 'timeout' | 'skipped', Parameters<TFu
     skipped: 'discover.globalSourceSkipped'
 };
 
-function fold(value: string): string {
-    return value
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase();
-}
-
 export function GlobalResults({
     globalStatus,
     globalSearching,
@@ -27,7 +21,6 @@ export function GlobalResults({
     addingKey,
     showMisses,
     onToggleMisses,
-    onStop,
     onChapters,
     onFollow,
     onCompare
@@ -38,66 +31,12 @@ export function GlobalResults({
     addingKey: string | null;
     showMisses: boolean;
     onToggleMisses(): void;
-    onStop(): void;
     onChapters(manga: MangaDto, instances: MangaDto[]): void;
     onFollow(manga: MangaDto): void;
     onCompare(instances: MangaDto[]): void;
 }) {
     const { t } = useI18n();
-    const [sort, setSort] = useState<'rel' | 'title' | 'sources'>('rel');
-
-    const merged = useMemo(() => {
-        const labelOf = new Map(globalStatus.results.map(group => [group.sourceId, group.sourceLabel]));
-        const q = fold(globalStatus.query.trim());
-        const score = (title: string) => {
-            const normalized = fold(title);
-            if (normalized === q) return 4;
-            if (q && normalized.startsWith(q)) return 3;
-            if (q && normalized.includes(q)) return 2;
-            return 1;
-        };
-        const byKey = new Map<string, { manga: MangaDto; score: number; firstOrder: number; instances: MangaDto[]; labels: Set<string> }>();
-        let order = 0;
-        for (const group of globalStatus.results) {
-            if (group.status !== 'ok' || group.outOfLanguages) {
-                continue;
-            }
-            for (const manga of group.mangas) {
-                const rank = score(manga.title) * 2 + (group.kind === 'native' ? 1 : 0);
-                const key = fold(manga.title).replace(/[^a-z0-9]+/g, '') || manga.title;
-                const label = labelOf.get(manga.sourceId) ?? manga.sourceId;
-                const existing = byKey.get(key);
-                if (existing) {
-                    existing.instances.push(manga);
-                    existing.labels.add(label);
-                    if (rank > existing.score) {
-                        existing.manga = manga;
-                        existing.score = rank;
-                    }
-                } else {
-                    byKey.set(key, { manga, score: rank, firstOrder: order, instances: [manga], labels: new Set([label]) });
-                }
-                order++;
-            }
-        }
-        return [...byKey.values()]
-            .sort((a, b) => b.score - a.score || a.firstOrder - b.firstOrder)
-            .map(entry => {
-                const primaryLabel = labelOf.get(entry.manga.sourceId) ?? entry.manga.sourceId;
-                return {
-                    manga: entry.manga,
-                    instances: entry.instances,
-                    sourceLabel: primaryLabel,
-                    alsoOn: [...entry.labels].filter(label => label !== primaryLabel)
-                };
-            });
-    }, [globalStatus]);
-
-    const ordered = useMemo(() => {
-        if (sort === 'title') return [...merged].sort((a, b) => a.manga.title.localeCompare(b.manga.title));
-        if (sort === 'sources') return [...merged].sort((a, b) => b.instances.length - a.instances.length || a.manga.title.localeCompare(b.manga.title));
-        return merged;
-    }, [merged, sort]);
+    const merged = useMemo(() => mergeTitles(globalStatus.results), [globalStatus.results]);
 
     const missGroups = globalStatus.results.filter(group => group.mangas.length === 0);
     const missEmptyCount = missGroups.filter(group => group.status === 'ok').length;
@@ -108,75 +47,45 @@ export function GlobalResults({
     let statusSummary: ReactNode;
     if (globalSearching) {
         statusSummary = t('discover.globalProgress', { done: globalStatus.completed, total: globalStatus.total });
-    } else if (globalStatus.cancelled) {
+    } else if (globalStatus.cancelled || !globalStatus.done) {
         statusSummary = t('discover.globalCancelled');
     } else {
         statusSummary = (
             <>
                 {t('discover.globalDone', { total: globalStatus.total })}
-                {failedCount > 0 && <span className="text-amber-400"> · {t('discover.globalDoneFail', { n: failedCount })}</span>}
+                {failedCount > 0 && <span className="text-amber-400"> — {t('discover.globalDoneFail', { n: failedCount })}</span>}
             </>
         );
     }
 
     return (
         <div className="space-y-3">
-            <Card className="flex items-center gap-3 px-3 py-2 text-muted">
+            <div role="status" className="flex items-center gap-3 text-xs text-muted">
                 {globalSearching && <Spinner size={14} />}
-                <span className="whitespace-nowrap text-xs">{statusSummary}</span>
-                <div className="min-w-10 flex-1">
-                    <ProgressBar value={percent} />
-                </div>
+                <span>{statusSummary}</span>
                 {globalSearching && (
-                    <Button small variant="ghost" onClick={onStop}>
-                        <IconSquare size={13} /> {t('discover.globalStop')}
-                    </Button>
-                )}
-            </Card>
-
-            <div className="flex flex-wrap items-center gap-2 px-1 text-xs text-faint">
-                <span className="text-sm font-medium text-fg">{t('discover.mergedCount', { n: merged.length })}</span>
-                {merged.length > 1 && (
-                    <Select
-                        className="ml-auto w-auto py-1 text-xs"
-                        value={sort}
-                        onChange={value => setSort(value as 'rel' | 'title' | 'sources')}
-                        options={[
-                            { value: 'rel', label: t('discover.sortRelevance') },
-                            { value: 'title', label: t('discover.sortTitle') },
-                            { value: 'sources', label: t('discover.sortSources') }
-                        ]}
-                    />
+                    <div className="min-w-10 flex-1">
+                        <ProgressBar value={percent} />
+                    </div>
                 )}
             </div>
 
             {merged.length > 0 && (
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                    {ordered.map(entry => {
-                        const key = `${entry.manga.sourceId}:${entry.manga.id}`;
-                        return (
-                            <MangaResultCard
-                                key={key}
-                                manga={entry.manga}
-                                sourceLabel={entry.sourceLabel}
-                                alsoOn={entry.alsoOn}
-                                sourceCount={entry.instances.length}
-                                isAdded={added.has(key)}
-                                isAdding={addingKey === key}
-                                followDisabled={addingKey !== null}
-                                onChapters={manga => onChapters(manga, entry.instances)}
-                                onFollow={onFollow}
-                                onCompare={() => onCompare(entry.instances)}
-                            />
-                        );
-                    })}
-                </div>
+                <SearchResults
+                    query={globalStatus.query}
+                    results={merged}
+                    added={added}
+                    addingKey={addingKey}
+                    onChapters={onChapters}
+                    onFollow={onFollow}
+                    onCompare={onCompare}
+                />
             )}
             {merged.length === 0 && globalSearching && (
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                    {[0, 1, 2].map(index => (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    {[0, 1, 2, 3].map(index => (
                         <Card key={index} className="flex gap-3 p-3">
-                            <Skeleton className="h-24 w-16 flex-none rounded-md" />
+                            <Skeleton className="aspect-[2/3] w-[26%] max-w-24 flex-none rounded-lg" />
                             <div className="flex-1 space-y-2">
                                 <Skeleton className="h-4 w-3/4" />
                                 <Skeleton className="h-3 w-1/2" />
@@ -215,7 +124,7 @@ export function GlobalResults({
                     )}
                 </Card>
             )}
-            {!globalSearching && globalStatus.completed > 0 && merged.length === 0 && (
+            {!globalSearching && !globalStatus.cancelled && globalStatus.done && merged.length === 0 && (
                 <EmptyState title={t('discover.globalNoResults')} hint={t('discover.globalNoResultsHint')} />
             )}
         </div>

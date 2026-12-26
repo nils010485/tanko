@@ -56,6 +56,7 @@ export function ChaptersModal({
     );
     return (
         <Modal
+            ariaLabel={selected.title}
             overlayClassName="z-50 bg-black/70"
             panelClassName="flex max-h-[80vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-line bg-canvas shadow-2xl shadow-black/60"
             onClose={onClose}

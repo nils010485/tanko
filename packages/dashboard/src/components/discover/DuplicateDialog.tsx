@@ -35,6 +35,7 @@ export function DuplicateDialog({
     const { manga, existing } = target;
     return (
         <Modal
+            ariaLabel={t('discover.duplicateTitle', { title: manga.title })}
             overlayClassName="z-[75] bg-black/70"
             panelClassName="w-full max-w-md rounded-xl border border-line bg-surface p-5 shadow-xl shadow-black/50"
             onClose={onClose}

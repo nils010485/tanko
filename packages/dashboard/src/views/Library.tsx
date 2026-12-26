@@ -7,7 +7,7 @@
  * selection / filter / display state and composes everything.
  */
 import type { LibraryEntryDto } from '@tanko/shared';
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '../components/confirm.js';
 import { IconArrowLeftRight, IconCheck, IconDownload, IconEyeOff, IconImport, IconLibrary, IconRefresh, IconSearch } from '../components/icons.js';
 import { BulkActionBar } from '../components/library/BulkActionBar.js';
@@ -72,7 +72,21 @@ export default function Library({
     /** True when this mount started from the loading state: the first grid reveal gets the staggered entrance. */
     const [stagger] = useState(!loaded);
     const menuRef = useRef<HTMLDivElement>(null);
-    const { t } = useI18n();
+    const { t, language } = useI18n();
+    const [now, setNow] = useState(Date.now);
+    useEffect(() => {
+        if (!prefs.date) return;
+        const timer = window.setInterval(() => setNow(Date.now()), 60000);
+        return () => window.clearInterval(timer);
+    }, [prefs.date]);
+    const relative = useMemo(() => new Intl.RelativeTimeFormat(language, { style: 'short', numeric: 'auto' }), [language]);
+    const elapsed = (iso: string) => {
+        const minutes = Math.max(0, Math.floor((now - Date.parse(iso)) / 60000));
+        if (minutes < 1) return relative.format(0, 'second');
+        if (minutes < 60) return relative.format(-minutes, 'minute');
+        if (minutes < 1440) return relative.format(-Math.floor(minutes / 60), 'hour');
+        return relative.format(-Math.floor(minutes / 1440), 'day');
+    };
 
     const toggleSelect = (id: number) =>
         setSelectedIds(current => {
@@ -130,6 +144,23 @@ export default function Library({
         openChapters
     } = useLibraryActions({ library, refreshLibrary, showHidden, selectedIds, exitSelection });
 
+    useLayoutEffect(() => {
+        if (menuFor === null) return;
+        const trigger = menuRef.current;
+        const panel = trigger?.querySelector('div');
+        if (!trigger || !panel) return;
+        const position = () => {
+            const rect = trigger.getBoundingClientRect();
+            panel.style.right = `${Math.min(0, rect.right - panel.offsetWidth - 12)}px`;
+            const above = rect.top >= panel.offsetHeight + 8 || rect.bottom + panel.offsetHeight > window.innerHeight;
+            panel.style.bottom = above ? '100%' : 'auto';
+            panel.style.top = above ? 'auto' : '100%';
+        };
+        position();
+        window.addEventListener('resize', position);
+        return () => window.removeEventListener('resize', position);
+    }, [menuFor]);
+
     // close a card's overflow menu on click-outside or Escape
     useEffect(() => {
         if (menuFor === null) return;
@@ -139,7 +170,10 @@ export default function Library({
             }
         };
         const onKey = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') setMenuFor(null);
+            if (event.key === 'Escape') {
+                menuRef.current?.querySelector('button')?.focus();
+                setMenuFor(null);
+            }
         };
         document.addEventListener('mousedown', onClick);
         document.addEventListener('keydown', onKey);
@@ -231,7 +265,7 @@ export default function Library({
         onFocusFilterDone?.();
     }, [focusFilter, onFocusFilterDone]);
 
-    const cardState: EntryCardState = { busy, expandedId: expanded, chapters, selecting, selectedIds, showHidden, view, prefs, menuFor };
+    const cardState: EntryCardState = { elapsed, busy, expandedId: expanded, chapters, selecting, selectedIds, showHidden, view, prefs, menuFor };
     const cardHandlers: EntryCardHandlers = {
         onCheck: checkEntry,
         onDownloadNew: downloadNew,
@@ -251,24 +285,26 @@ export default function Library({
     };
 
     return (
-        <div className={`space-y-6 ${prefs.actions ? '' : 'library-actions-hover'}`}>
-            <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className={`space-y-4 sm:space-y-6 ${prefs.actions ? '' : 'library-actions-hover'}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                    <h2 className="flex flex-wrap items-center gap-2 font-display text-2xl font-bold tracking-tight">
+                    <h2 className="flex flex-wrap items-center gap-2 font-display text-[26px] leading-tight sm:text-3xl font-bold tracking-tight">
                         {t('library.title')}
                         {showHidden && <Badge tone="purple">{t('library.hiddenSeries')}</Badge>}
                     </h2>
-                    <p className="mt-1 text-sm text-muted">
-                        {t('library.seriesCount', { n: library.length })}
+                    <p className="mt-1 text-[13px] text-muted">
+                        {library.length === 1 ? t('library.oneSeries') : t('library.seriesCount', { n: library.length })}
                         {totalNew > 0 && (
                             <>
                                 {' · '}
-                                <span className="font-semibold text-accent-soft">{t('library.newChaptersCount', { n: totalNew })}</span>
+                                <span className="font-medium text-accent-soft">
+                                    {totalNew === 1 ? t('library.oneNewChapter') : t('library.newChaptersCount', { n: totalNew })}
+                                </span>
                             </>
                         )}
                     </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto [&>button]:min-h-9 [&>button]:text-[13px] [&_svg]:size-4">
                     {failingCount > 0 && (
                         <Button small variant="ghost" onClick={rematchAllFailed} loading={rematchAllBusy} title={t('library.rematchFailedHint')}>
                             <IconSearch size={13} /> {t('library.rematchFailed', { n: failingCount })}
@@ -279,9 +315,9 @@ export default function Library({
                             <IconArrowLeftRight size={13} /> {t('library.migrationProcess', { n: pendingMigrations.length })}
                         </Button>
                     )}
-                    <Button small variant={showHidden ? 'primary' : 'ghost'} onClick={() => setShowHidden(current => !current)}>
-                        <IconEyeOff size={13} /> {t('library.hidden')}
-                        {hiddenList.length > 0 ? ` (${hiddenList.length})` : ''}
+                    <Button small title={t('library.hidden')} variant={showHidden ? 'primary' : 'ghost'} onClick={() => setShowHidden(current => !current)}>
+                        <IconEyeOff size={13} /> <span className="max-sm:sr-only">{t('library.hidden')}</span>
+                        {hiddenList.length > 0 ? hiddenList.length : ''}
                     </Button>
                     {view === 'list' && (
                         <Button
@@ -294,11 +330,22 @@ export default function Library({
                         </Button>
                     )}
                     <Button small variant="ghost" onClick={rescan} loading={rescanBusy} title={t('library.rescanHint')}>
-                        <IconRefresh size={13} /> {t('library.rescan')}
+                        <IconRefresh size={13} /> <span className="max-sm:sr-only">{t('library.rescan')}</span>
                     </Button>
-                    <Button small onClick={downloadAllNew} loading={dlAllBusy} disabled={totalNew === 0} title={t('library.downloadAllNewHint')}>
+                    <Button
+                        small
+                        className="max-sm:grow"
+                        onClick={downloadAllNew}
+                        loading={dlAllBusy}
+                        disabled={totalNew === 0}
+                        title={t('library.downloadAllNewHint')}
+                    >
                         <IconDownload size={13} /> {t('library.downloadAllNew')}
-                        {totalNew > 0 && <span className="rounded-md bg-canvas/20 px-1.5 text-xs font-bold text-canvas">{totalNew}</span>}
+                        {totalNew > 0 && (
+                            <span key={totalNew} className="animate-pop rounded-md bg-canvas/20 px-1.5 text-xs font-bold text-canvas">
+                                {totalNew}
+                            </span>
+                        )}
                     </Button>
                 </div>
             </div>

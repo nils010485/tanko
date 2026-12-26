@@ -275,7 +275,7 @@ export function registerSourceRoutes(
         return withSource(reply, sourceRegistry, sourceId, async source => {
             const preferred = getPreferredLanguages();
             const mangas = await timedSourceSearch(source, sourceId, query, preferred);
-            const prepared = selectSourceSearchResults(mangas, preferred, sourceId, SEARCH_RESULTS_CAP);
+            const prepared = selectSourceSearchResults(mangas, preferred, sourceId, SEARCH_RESULTS_CAP, query);
             return {
                 total: prepared.total,
                 hiddenByLanguage: prepared.hiddenByLanguage,

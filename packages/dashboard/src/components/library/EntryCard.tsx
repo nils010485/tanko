@@ -51,6 +51,7 @@ export interface EntryCardHandlers {
 
 /** Render state the cards read (owned by the Library view). */
 export interface EntryCardState {
+    elapsed(iso: string): string;
     busy: Record<string, boolean>;
     expandedId: number | null;
     chapters: LibraryChapterDto[] | null;
@@ -76,7 +77,11 @@ interface EntryCardProps {
 function statusBadges(entry: LibraryEntryDto, t: ReturnType<typeof useI18n>['t']) {
     return (
         <>
-            {entry.newCount > 0 && <span className="rounded-md bg-accent px-1.5 py-0.5 text-[11px] font-bold text-canvas shadow-lg">+{entry.newCount}</span>}
+            {entry.newCount > 0 && (
+                <span key={entry.newCount} className="animate-pop rounded-md bg-accent px-1.5 py-0.5 text-[11px] font-bold text-canvas shadow-lg">
+                    +{entry.newCount}
+                </span>
+            )}
             {(entry.checkFailures ?? 0) > 0 && (
                 <span className="rounded-md bg-red-500 px-1.5 py-0.5 text-[11px] font-bold text-white shadow-lg">
                     {t('library.failuresShort', { n: entry.checkFailures ?? 0 })}
@@ -86,7 +91,12 @@ function statusBadges(entry: LibraryEntryDto, t: ReturnType<typeof useI18n>['t']
     );
 }
 
-function statLine(entry: LibraryEntryDto, prefs: DisplayPrefs, t: ReturnType<typeof useI18n>['t'], formatDate: ReturnType<typeof useI18n>['formatDate']) {
+function statLine(
+    entry: LibraryEntryDto,
+    { prefs, elapsed }: EntryCardState,
+    t: ReturnType<typeof useI18n>['t'],
+    formatDate: ReturnType<typeof useI18n>['formatDate']
+) {
     return (
         <>
             {entry.chapterCount > 0 ? (
@@ -95,16 +105,16 @@ function statLine(entry: LibraryEntryDto, prefs: DisplayPrefs, t: ReturnType<typ
                 <span className="text-red-400">{t('library.noSourceBadge')}</span>
             )}
             {prefs.missing && (entry.missingCount ?? 0) > 0 && (
-                <>
-                    <span className="opacity-40">·</span>
-                    <span className="text-accent-soft">{t('library.missingCount', { n: entry.missingCount ?? 0 })}</span>
-                </>
+                <span className="text-accent-soft">{t('library.missingCount', { n: entry.missingCount ?? 0 })}</span>
             )}
             {prefs.date && entry.lastCheckedAt && (
-                <>
-                    <span className="opacity-40">·</span>
-                    <span className="opacity-70">{t('library.seen', { date: formatDate(entry.lastCheckedAt) })}</span>
-                </>
+                <time
+                    className="font-normal text-muted text-[11px]"
+                    dateTime={entry.lastCheckedAt}
+                    title={t('library.seen', { date: formatDate(entry.lastCheckedAt) })}
+                >
+                    {elapsed(entry.lastCheckedAt)}
+                </time>
             )}
         </>
     );
@@ -165,7 +175,7 @@ function actionMenu(
                 <IconDots size={14} />
             </IconButton>
             {state.menuFor === entry.id && (
-                <div className="absolute bottom-8 right-0 z-30 w-48 origin-bottom-right animate-menu-in rounded-xl border border-line bg-card p-1.5 shadow-xl shadow-black/60">
+                <div className="absolute bottom-9 right-0 z-30 w-48 origin-bottom-right animate-menu-in rounded-xl border border-line bg-card p-1.5 shadow-xl shadow-black/60">
                     {withChapters &&
                         item(<IconList size={14} />, state.expandedId === entry.id ? t('library.hide') : t('discover.chapters'), () =>
                             handlers.onToggleChapters(entry)
@@ -331,17 +341,22 @@ function coverCornerButton(entry: LibraryEntryDto, state: EntryCardState, handle
             title={title}
             aria-label={title}
             onClick={onClick}
-            className={`absolute right-2.5 top-2.5 rounded-lg border border-line bg-canvas/80 p-1.5 backdrop-blur transition-colors ${
+            aria-pressed={active}
+            disabled={!state.selecting && state.busy[`follow-${entry.id}`]}
+            className={`tap-target absolute right-2 top-2 grid size-8 place-items-center rounded-lg border border-white/15 bg-canvas/80 transition motion-safe:active:scale-90 disabled:opacity-70 ${
                 active ? 'text-accent-soft' : 'text-muted hover:text-fg'
             }`}
         >
-            {icon}
+            <span key={String(active)} className="animate-pop">
+                {icon}
+            </span>
         </button>
     );
 }
 
 export function EntryGridCard({ entry, state, handlers, menuRef, longPress, riseDelay }: EntryCardProps) {
     const { t, formatDate } = useI18n();
+    const compact = state.view === 'grid-compact';
     const progress = progressOf(entry);
     const tone = progressTone(entry);
     const entrance = riseDelay === undefined ? '' : 'animate-rise';
@@ -349,11 +364,11 @@ export function EntryGridCard({ entry, state, handlers, menuRef, longPress, rise
         <article
             {...longPress(entry.id)}
             style={riseDelay === undefined ? undefined : { animationDelay: `${riseDelay}ms` }}
-            className={`group relative rounded-2xl border bg-surface transition-all duration-200 hover:-translate-y-1 hover:border-faint hover:shadow-xl hover:shadow-black/50 ${entrance} ${
+            className={`library-card relative min-w-0 rounded-[13px] border bg-[#1e1b19] hover:border-faint ${state.menuFor === entry.id ? 'z-20' : ''} ${entrance} ${
                 state.selecting && state.selectedIds.has(entry.id) ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'
             }`}
         >
-            <div className="relative aspect-[2/3] overflow-hidden rounded-t-2xl">
+            <div className="relative aspect-[2/3] overflow-hidden rounded-t-xl">
                 <Cover
                     title={entry.title}
                     thumbnail={entry.thumbnail}
@@ -366,46 +381,45 @@ export function EntryGridCard({ entry, state, handlers, menuRef, longPress, rise
                     title={entry.title}
                     aria-label={entry.title}
                     onClick={() => (state.selecting ? handlers.onToggleSelect(entry.id) : handlers.onOpenSeries(entry.id))}
-                    className="absolute inset-0"
+                    className="cover-trigger absolute inset-0"
                 />
-                <div className="pointer-events-none absolute left-2.5 top-2.5 flex flex-col items-start gap-1">{statusBadges(entry, t)}</div>
+                <div className="pointer-events-none absolute left-2 top-2 flex flex-col items-start gap-1">
+                    {statusBadges(entry, t)}
+                    {entry.paused && <span className="rounded-md bg-canvas/90 px-1.5 py-1 text-[10px] font-medium">{t('library.paused')}</span>}
+                </div>
                 {coverCornerButton(entry, state, handlers, t)}
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-3.5 pb-2.5 pt-12">
-                    <div className="line-clamp-2 font-display text-[15px] font-bold leading-snug text-white">{entry.title}</div>
-                    <div className="mt-1 flex items-end justify-between gap-2">
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-medium text-white/60">
-                            {statLine(entry, state.prefs, t, formatDate)}
-                            {entry.paused && (
-                                <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide">
-                                    {t('library.paused')}
-                                </span>
-                            )}
-                        </div>
-                        <div className="card-actions pointer-events-auto -mr-1 flex flex-none items-center gap-0.5">
-                            {primaryActions(entry, state, handlers, t, state.view !== 'grid-compact')}
-                        </div>
+                <div
+                    className={`pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-[#110f0d] via-black/70 to-transparent ${compact ? 'px-2 pt-8 pb-1.5' : 'px-2.5 pt-16 pb-2.5 sm:px-3.5'}`}
+                >
+                    <div
+                        className={`line-clamp-2 font-display font-bold leading-tight text-white break-words ${compact ? 'text-[13px]' : 'text-base sm:text-[17px]'}`}
+                    >
+                        {entry.title}
                     </div>
-                    {state.prefs.progress && (
-                        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/15">
-                            <div
-                                className={`h-full rounded-full transition-[width] duration-300 ${tone === 'green' ? 'bg-emerald-400' : 'bg-accent'}`}
-                                style={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
-                            />
+                    {state.prefs.source && (
+                        <div
+                            title={entry.sourceLabel || undefined}
+                            className={`mt-1 truncate ${compact ? 'text-[10px]' : 'text-[11px] sm:text-xs'} ${entry.sourceLabel ? 'text-[#d2cac3]' : 'text-red-300'}`}
+                        >
+                            {entry.sourceLabel || t('library.noSourceBadge')}
                         </div>
                     )}
                 </div>
             </div>
-            <div className="space-y-1.5 p-3">
-                <div className="flex items-center justify-between gap-2">
-                    {state.prefs.source &&
-                        (entry.sourceLabel ? (
-                            <span className="min-w-0 flex-1 truncate text-[10px] font-semibold uppercase tracking-widest text-faint">{entry.sourceLabel}</span>
-                        ) : (
-                            <span className="min-w-0 flex-1 truncate text-[10px] font-semibold uppercase tracking-widest text-red-400">
-                                {t('library.noSourceBadge')}
-                            </span>
-                        ))}
-                    <div className="ml-auto flex flex-none items-center">{actionMenu(entry, state, handlers, menuRef, t, state.view === 'grid-compact')}</div>
+            <div className={compact ? 'px-1.5 pt-2 pb-1' : 'px-2.5 pt-2.5 pb-1 sm:px-3.5'}>
+                <div
+                    className={`flex flex-wrap items-center justify-between gap-x-1 gap-y-0.5 font-medium tabular-nums ${compact ? 'text-[10px]' : 'text-[11px] sm:text-xs'}`}
+                >
+                    {statLine(entry, state, t, formatDate)}
+                </div>
+                {state.prefs.progress && (
+                    <div className="mt-2">
+                        <ProgressBar value={progress} tone={tone} />
+                    </div>
+                )}
+                <div className={`mt-1.5 flex items-center justify-between ${compact ? '-mx-1' : '-mx-1.5'}`}>
+                    <div className="card-actions flex flex-1 justify-between">{primaryActions(entry, state, handlers, t, !compact)}</div>
+                    {actionMenu(entry, state, handlers, menuRef, t, compact)}
                 </div>
                 {migrationBanner(entry, accept => handlers.onConfirmMigration(entry, accept), t)}
                 {chaptersPanel(entry, state, handlers)}
@@ -423,7 +437,7 @@ export function EntryListRow({ entry, state, handlers, longPress }: EntryCardPro
                 state.selecting && state.selectedIds.has(entry.id) ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'
             }`}
         >
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
                 {state.selecting && (
                     <input
                         type="checkbox"
@@ -449,7 +463,7 @@ export function EntryListRow({ entry, state, handlers, longPress }: EntryCardPro
                         className="h-16 w-11 rounded-lg"
                     />
                 </button>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-32 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
@@ -473,7 +487,7 @@ export function EntryListRow({ entry, state, handlers, longPress }: EntryCardPro
                                 <span className="text-faint">·</span>
                             </>
                         )}
-                        {statLine(entry, state.prefs, t, formatDate)}
+                        {statLine(entry, state, t, formatDate)}
                     </div>
                 </div>
                 {state.prefs.progress && (
@@ -487,7 +501,7 @@ export function EntryListRow({ entry, state, handlers, longPress }: EntryCardPro
                     onChange={value => handlers.onToggleFollow(entry, value)}
                     label={entry.autoDownload ? t('library.following') : t('library.manualDl')}
                 />
-                <div className="card-actions flex flex-none items-center gap-1">
+                <div className="card-actions flex flex-wrap items-center gap-1">
                     {primaryActions(entry, state, handlers, t)}
                     {secondaryActions(entry, state, handlers, t)}
                 </div>

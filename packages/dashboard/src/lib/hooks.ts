@@ -91,12 +91,12 @@ export function usePoll(fetch: () => Promise<void>, intervalMs = 3000, onError?:
  */
 export function useUnmounted(): React.MutableRefObject<boolean> {
     const unmounted = useRef(false);
-    useEffect(
-        () => () => {
+    useEffect(() => {
+        unmounted.current = false;
+        return () => {
             unmounted.current = true;
-        },
-        []
-    );
+        };
+    }, []);
     return unmounted;
 }
 

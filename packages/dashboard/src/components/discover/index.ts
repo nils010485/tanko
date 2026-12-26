@@ -9,5 +9,6 @@ export type { DuplicateTarget } from './DuplicateDialog.js';
 export { DuplicateDialog } from './DuplicateDialog.js';
 export { FollowDialog } from './FollowDialog.js';
 export { GlobalResults } from './GlobalResults.js';
-export { MangaResultCard } from './MangaResultCard.js';
-export { healthDot, SourcePicker } from './SourcePicker.js';
+export { SearchBox } from './SearchBox.js';
+export { SearchResults } from './SearchResults.js';
+export { SourcePicker } from './SourcePicker.js';

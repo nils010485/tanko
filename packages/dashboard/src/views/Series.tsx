@@ -32,7 +32,7 @@ import { useI18n } from '../i18n/index.js';
 import { api } from '../lib/api.js';
 import { chapterDownloadable, enqueueEntryChapters, toQueueChapters } from '../lib/chapters.js';
 import { createEntryActions } from '../lib/entry-actions.js';
-import { useEscapeKey } from '../lib/hooks.js';
+
 import { safeStorage } from '../lib/storage.js';
 
 interface PreviewState {
@@ -232,12 +232,6 @@ export default function Series({
         return () => clearInterval(timer);
     }, [jobsActive, retriesFrozen, hasFailedRetrying, loadChapters]);
 
-    useEscapeKey(closePreview, preview !== null);
-    useEscapeKey(() => {
-        pickerSeq.current++;
-        setPicker(current => ({ ...current, open: false }));
-    }, picker.open);
-
     const setBusyFlag = (key: string, value: boolean) => setBusy(current => ({ ...current, [key]: value }));
 
     const entryTarget = () => ({ id: entryId, title: entry?.title ?? '' });
@@ -247,7 +241,7 @@ export default function Series({
         refreshLibrary,
         setBusy: setBusyFlag,
         reloadChapters: () => loadChapters(),
-        notifyDownloadNew: queued => toast.success(t('series.chaptersQueued', { n: queued }))
+        notifyDownloadNew: queued => toast.info(t('series.chaptersQueued', { n: queued }))
     });
 
     const checkNow = () => actions.checkEntry(entryTarget(), 'check');

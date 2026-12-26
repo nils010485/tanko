@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="#ff6a3d" role="img" aria-label="Tanko">
+  <path fill-rule="evenodd" d="M50 24Q55 21 64 20L91 6Q94 4.5 94 8L89 49Q66 53 55 71H45Q34 53 11 49L6 8Q6 4.5 9 6L36 20Q45 21 50 24ZM15 17L18 36L29 25ZM85 17L82 36L71 25ZM23 38Q30 51 44 52Q40 43 23 38ZM77 38Q70 51 56 52Q60 43 77 38Z"/>
+  <style>@media(prefers-reduced-motion:no-preference){.page{transform-origin:50px 90px;animation:open .36s cubic-bezier(.22,.8,.24,1) backwards}@keyframes open{from{transform:scaleX(.45);opacity:.2}}}</style>
+  <path class="page" fill="#fff1df" d="M5 55Q26 57 47 78V94Q29 82 5 78ZM95 55Q74 57 53 78V94Q71 82 95 78Z"/>
+</svg>

@@ -80,19 +80,6 @@ export function useLibraryActions({
         }
     }, [refreshLibrary, refreshHidden, showHidden]);
 
-    // close the remove dialogs with Escape
-    useEffect(() => {
-        if (pendingRemove === null && !pendingBulkRemove) return;
-        const onKey = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                setPendingRemove(null);
-                setPendingBulkRemove(false);
-            }
-        };
-        document.addEventListener('keydown', onKey);
-        return () => document.removeEventListener('keydown', onKey);
-    }, [pendingRemove, pendingBulkRemove]);
-
     const setBusyFlag = (key: string, value: boolean) => setBusy(current => ({ ...current, [key]: value }));
 
     const actions = createEntryActions({
@@ -100,6 +87,7 @@ export function useLibraryActions({
         toast,
         refreshLibrary: refreshCurrent,
         setBusy: setBusyFlag,
+        notifyDownloadNew: n => toast.info(t('discover.chaptersQueued', { n })),
         // keep an open chapters panel in step with the new statuses
         reloadChapters: async entryId => {
             if (expandedRef.current !== entryId) {
@@ -122,7 +110,7 @@ export function useLibraryActions({
         setDlAllBusy(true);
         try {
             const result = await api.downloadAllNew();
-            toast.success(t('library.downloadAllNewDone', { queued: result.queued, entries: result.entries }));
+            toast.info(t('library.downloadAllNewDone', { queued: result.queued, entries: result.entries }));
             await refreshLibrary();
         } catch (error) {
             toast.error((error as Error).message);
@@ -144,7 +132,7 @@ export function useLibraryActions({
             if (action === 'check') {
                 toast.info(t('library.bulkCheckDone', { n: result.processed, new: result.newChapters }));
             } else if (action === 'downloadNew') {
-                toast.success(t('library.bulkQueuedDone', { n: result.queued, entries: result.processed }));
+                toast.info(t('library.bulkQueuedDone', { n: result.queued, entries: result.processed }));
             } else if (action === 'delete') {
                 toast.success(t('library.bulkDeleted', { n: result.deleted }));
             } else {
