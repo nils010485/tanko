@@ -303,13 +303,14 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
             <SectionTitle>{t('settings.title')}</SectionTitle>
 
             <div className="border-b border-line">
-                <nav className="-mb-px flex gap-1 overflow-x-auto">
+                <nav className="-mb-px grid grid-cols-2 gap-1 sm:grid-cols-3 xl:flex xl:flex-wrap">
                     {SECTIONS.map(item => (
                         <button
                             key={item.id}
                             type="button"
                             onClick={() => setSection(item.id)}
-                            className={`whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-medium transition-colors ${
+                            aria-current={section === item.id ? 'page' : undefined}
+                            className={`border-b-2 px-2 xl:px-4 py-2.5 text-sm font-medium transition-colors ${
                                 section === item.id ? 'border-accent text-accent-soft' : 'border-transparent text-muted hover:border-faint hover:text-fg'
                             }`}
                         >
@@ -439,7 +440,7 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
                             <SettingRow label={t('settings.proxyUrl')} hint={t('settings.proxyUrlHint')}>
                                 <div className="flex items-center gap-2">
                                     <Input
-                                        className="w-72"
+                                        className="min-w-0 w-72"
                                         value={proxy.url}
                                         placeholder="socks5h://user:pass@host:1080"
                                         onChange={url => updateProxy({ ...proxy, url })}
@@ -475,9 +476,9 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
                                     {t('settings.clearHistory')}
                                 </Button>
                             </SettingRow>
-                            <div className="flex items-center justify-between gap-3 py-4">
+                            <div className="flex flex-wrap items-center justify-between gap-3 py-4">
                                 <div>
-                                    <div className="flex items-baseline gap-2">
+                                    <div className="flex flex-wrap items-baseline gap-2">
                                         <span className="text-2xl font-bold text-accent-soft">{disk !== null ? formatBytes(disk) : '…'}</span>
                                         <span className="text-sm text-faint">{t('settings.storageUsed')}</span>
                                     </div>
@@ -497,9 +498,9 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
                             <SettingRow label={t('settings.hideAdultSources')} hint={t('settings.hideAdultSourcesHint')}>
                                 <Toggle checked={hideAdult} onChange={requestHideAdult} />
                             </SettingRow>
-                            <div className="flex items-center justify-between gap-3 py-4">
+                            <div className="flex flex-wrap items-center justify-between gap-3 py-4">
                                 <div>
-                                    <div className="flex items-baseline gap-2">
+                                    <div className="flex flex-wrap items-baseline gap-2">
                                         <span className="text-2xl font-bold text-accent-soft">{updateStatus ? updateStatus.activeCount : '…'}</span>
                                         <span className="text-sm text-faint">{t('settings.sourcesAvailable')}</span>
                                     </div>
@@ -522,12 +523,9 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
             </Card>
 
             {dirty && (
-                <div className="sticky bottom-4 z-10 flex max-w-3xl items-center justify-between gap-3 rounded-xl border border-line bg-surface/95 px-5 py-3 shadow-lg shadow-black/40 backdrop-blur">
-                    <span className="flex items-center gap-2 text-sm text-muted">
-                        <span className="h-2 w-2 rounded-full bg-accent" />
-                        {t('settings.unsavedChanges')}
-                    </span>
-                    <div className="flex gap-2">
+                <div className="sticky bottom-4 z-10 flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface/95 px-5 py-3 shadow-lg shadow-black/40 backdrop-blur">
+                    <span className="text-sm text-muted">{t('settings.unsavedChanges')}</span>
+                    <div className="ml-auto flex gap-2">
                         <Button small variant="ghost" onClick={cancel} disabled={saving}>
                             {t('common.cancel')}
                         </Button>

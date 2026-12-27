@@ -485,12 +485,12 @@ export default function Downloads({
                         placeholder={t('downloads.filterPlaceholder')}
                         className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-1.5 text-sm outline-none focus:border-accent"
                     />
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex flex-wrap items-center gap-2">
                         <Button small variant="ghost" onClick={retryFailed} loading={retrying} disabled={!counts.failed} title={t('downloads.retryFailedHint')}>
                             <IconRefresh size={13} /> {t('downloads.retryFailed')}
                             {counts.failed ? <span className="text-faint">({counts.failed})</span> : null}
                         </Button>
-                        <div className="relative" ref={menuRef}>
+                        <div className="sm:relative" ref={menuRef}>
                             <Button
                                 small
                                 variant="ghost"
@@ -505,7 +505,7 @@ export default function Downloads({
                                 <div
                                     role="menu"
                                     aria-label={t('downloads.clean')}
-                                    className="absolute right-0 z-30 mt-1.5 w-60 max-w-[calc(100vw-3rem)] overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-xl shadow-black/50"
+                                    className="absolute right-0 z-30 mt-1.5 w-60 max-w-full sm:max-w-none overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-xl shadow-black/50"
                                 >
                                     {menuItem(
                                         'queue',

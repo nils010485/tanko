@@ -199,13 +199,6 @@ function DashboardShell({ user, onLogout, onSetup }: { user?: AuthUserDto; onLog
     const clearFocusFilter = useCallback(() => setLibraryFocusFilter(null), []);
     const closeSeries = useCallback(() => navigateSeries(null), [navigateSeries]);
 
-    const connectionDot = (
-        <span className="relative flex h-2 w-2" title={live.connected ? t('app.connected') : t('app.connecting')}>
-            {live.connected && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />}
-            <span className={`relative inline-flex h-2 w-2 rounded-full ${live.connected ? 'bg-emerald-400' : 'bg-red-400'}`} />
-        </span>
-    );
-
     const navBadge = (id: Tab) => {
         if (id === 'library' && totalNew > 0) {
             return (
@@ -229,13 +222,8 @@ function DashboardShell({ user, onLogout, onSetup }: { user?: AuthUserDto; onLog
             const title = [t('downloads.activeCount', { n: active }), queued > 0 ? t('downloads.queuedCount', { n: queued }) : ''].filter(Boolean).join(' · ');
             return (
                 <span className="ml-auto flex items-center gap-1.5 text-[11px] font-medium text-faint" title={title}>
-                    {live.queueStatus.active > 0 && (
-                        <>
-                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
-                            {live.queueStatus.active}
-                        </>
-                    )}
-                    {live.queueStatus.queued > 0 && <span>+{live.queueStatus.queued}</span>}
+                    {active > 0 && active}
+                    {queued > 0 && <span>+{queued}</span>}
                 </span>
             );
         }
@@ -310,7 +298,6 @@ function DashboardShell({ user, onLogout, onSetup }: { user?: AuthUserDto; onLog
                         </div>
                     )}
                     <div className="flex items-center gap-2 px-3 text-[11px] text-faint">
-                        {connectionDot}
                         <span className="truncate">
                             {live.connected ? t('app.connected') : t('app.connecting')} · v{__APP_VERSION__}
                         </span>
@@ -321,7 +308,6 @@ function DashboardShell({ user, onLogout, onSetup }: { user?: AuthUserDto; onLog
             <div ref={content} className="flex min-w-0 flex-1 flex-col">
                 {offlineReady && !live.connected && (
                     <div className="flex animate-fade-in items-center justify-center gap-2 border-b border-accent/30 bg-accent/10 px-4 py-2 text-xs text-accent-soft">
-                        <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-accent" />
                         {t('app.disconnected')}
                     </div>
                 )}
@@ -338,7 +324,6 @@ function DashboardShell({ user, onLogout, onSetup }: { user?: AuthUserDto; onLog
                         <IconMenu size={18} />
                     </button>
                     <Brand compact />
-                    <span className="ml-auto">{connectionDot}</span>
                 </header>
 
                 <main className="min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6 lg:px-10 lg:py-8">

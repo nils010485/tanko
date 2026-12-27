@@ -243,13 +243,13 @@ export default function Import({ onImported }: { onImported: () => void }) {
                 {adoptsStorage && (
                     <div className="flex items-start gap-3 rounded-lg border border-amber-500/20 bg-amber-500/[0.06] p-3">
                         <IconAlert size={15} className="mt-0.5 flex-none text-amber-400" />
-                        <p className="min-w-0 text-sm text-muted">
+                        <p className="min-w-0 wrap-anywhere text-sm text-muted">
                             <span className="font-semibold text-amber-300">{t('import.storageAdoptTitle')}</span>
                             <span className="text-faint"> - {t('import.storageAdoptBody', { path: folderPath.trim(), storage: storagePath })}</span>
                         </p>
                     </div>
                 )}
-                <div className="flex flex-col gap-2.5 border-t border-line pt-3.5 sm:flex-row sm:gap-6">
+                <div className="grid gap-2.5 border-t border-line pt-3.5 sm:grid-cols-2 sm:gap-6">
                     <Toggle checked={autoConfirm === 'auto'} onChange={value => setAutoConfirm(value ? 'auto' : 'none')} label={t('import.autoConfirmLabel')} />
                     <Toggle checked={autoDownload} onChange={setAutoDownload} label={t('import.autoDownloadLabel')} />
                 </div>
@@ -319,8 +319,8 @@ export default function Import({ onImported }: { onImported: () => void }) {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3.5">
-                    <p className="min-w-0 flex-1 text-xs text-faint sm:flex-none sm:max-w-md">{t('import.startHint')}</p>
-                    <div className="flex items-center gap-2">
+                    <p className="max-w-md text-xs text-faint">{t('import.startHint')}</p>
+                    <div className="flex flex-wrap items-center gap-2">
                         <Button variant="ghost" onClick={preview} disabled={!folderPath.trim() || active || busy !== null} loading={busy === 'preview'}>
                             <IconFolder size={13} /> {t('import.preview')}
                         </Button>

@@ -187,13 +187,13 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
                         </span>
                         <Input value={query} onChange={setQuery} placeholder={t('sources.search')} className="pl-8" />
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-xs font-medium uppercase tracking-wide text-faint">{t('sources.filterKindLabel')}</span>
                         {chip(kind === 'all', t('sources.filterAll'), () => setKind('all'))}
                         {chip(kind === 'native', t('sources.filterNative'), () => setKind('native'))}
                         {chip(kind === 'legacy', t('sources.filterLegacy'), () => setKind('legacy'))}
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-xs font-medium uppercase tracking-wide text-faint">{t('sources.filterHealthLabel')}</span>
                         {chip(health === 'all', t('sources.filterAll'), () => setHealth('all'))}
                         {chip(health === 'ok', t('sources.filterOk'), () => setHealth('ok'))}
@@ -220,8 +220,8 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
                     <EmptyState title={t('sources.empty')} icon={<IconGlobe size={24} />} />
                 ) : (
                     <div className="overflow-x-auto">
-                        <table className="w-full min-w-[640px] text-sm">
-                            <thead>
+                        <table className="w-full text-sm max-md:block">
+                            <thead className="max-md:sr-only">
                                 <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-faint">
                                     <th className="px-3 py-2 font-medium">{t('sources.source')}</th>
                                     <th className="px-3 py-2 font-medium">{t('sources.type')}</th>
@@ -230,15 +230,15 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
                                     <th className="px-3 py-2" />
                                 </tr>
                             </thead>
-                            <tbody>
+                            <tbody className="max-md:block">
                                 {pageItems.map(source => {
                                     const checking = source.health === 'checking' || probingId === source.id;
                                     return (
                                         <tr
                                             key={source.id}
-                                            className={`border-b border-line/60 last:border-0 hover:bg-line/40 ${source.hidden ? 'opacity-50' : ''}`}
+                                            className={`border-b border-line/60 last:border-0 hover:bg-line/40 max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:items-center max-md:py-2 ${source.hidden ? 'opacity-50' : ''}`}
                                         >
-                                            <td className="max-w-64 px-3 py-2">
+                                            <td className="min-w-0 px-3 py-2 md:max-w-64">
                                                 <div className="flex items-center gap-2">
                                                     <span className="truncate font-medium" title={source.url || source.id}>
                                                         {source.label}
@@ -260,16 +260,16 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
                                                         </span>
                                                     )}
                                                 </div>
-                                                <div className="mt-0.5 truncate pl-4 text-xs text-faint">{source.id}</div>
+                                                <div className="mt-0.5 truncate text-xs text-faint">{source.id}</div>
                                             </td>
-                                            <td className="whitespace-nowrap px-3 py-2">
+                                            <td className="px-3 py-2 md:whitespace-nowrap">
                                                 {source.kind === 'native' ? (
                                                     <Badge tone="purple">{t('discover.native')}</Badge>
                                                 ) : (
                                                     <Badge tone="zinc">{t('sources.filterLegacy')}</Badge>
                                                 )}
                                             </td>
-                                            <td className="whitespace-nowrap px-3 py-2">
+                                            <td className="px-3 py-2 md:whitespace-nowrap">
                                                 <span className={statusTextClass(source.health)}>{statusLabel(source.health, t)}</span>
                                                 {source.health === 'ok' && source.healthVia === 'browser' && (
                                                     <span className="ml-1.5" title={t('sources.viaBrowserHint')}>
@@ -280,10 +280,10 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
                                                     <span className="ml-1.5 text-xs text-faint">{t('sources.latencyMs', { n: source.healthLatencyMs })}</span>
                                                 )}
                                             </td>
-                                            <td className="whitespace-nowrap px-3 py-2 text-xs text-faint">
+                                            <td className="col-span-2 px-3 py-2 text-xs text-faint md:whitespace-nowrap">
                                                 {source.healthCheckedAt ? formatDate(source.healthCheckedAt) : t('sources.never')}
                                             </td>
-                                            <td className="px-3 py-2 text-right">
+                                            <td className="col-start-2 row-start-2 px-3 py-2 text-right">
                                                 <IconButton
                                                     variant="ghost"
                                                     title={t('sources.probe')}
@@ -302,7 +302,7 @@ export default function Sources({ sourcesVersion }: { sourcesVersion: number }) 
                     </div>
                 )}
 
-                <div className="flex items-center justify-between border-t border-line px-3 py-2 text-xs text-faint">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-2 text-xs text-faint">
                     <span>{t('sources.shown', { n: filtered.length, total: sources.length })}</span>
                     {pageCount > 1 && (
                         <div className="flex items-center gap-2">

@@ -138,7 +138,7 @@ export function Toggle({ checked, onChange, label }: { checked: boolean; onChang
                     className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform duration-150 ${checked ? 'translate-x-4' : ''}`}
                 />
             </button>
-            {label && <span className="whitespace-nowrap text-sm text-fg">{label}</span>}
+            {label && <span className="text-sm text-fg">{label}</span>}
         </label>
     );
 }
@@ -213,12 +213,12 @@ export function Select({
 /** One settings line: label + optional hint on the left, control on the right. */
 export function SettingRow({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
     return (
-        <div className="flex items-center justify-between gap-3 py-4">
-            <div className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+            <div className="min-w-0 flex-[1_1_12rem] wrap-anywhere">
                 <div className="text-sm">{label}</div>
                 {hint && <div className="text-xs text-faint">{hint}</div>}
             </div>
-            <div className="flex-none">{children}</div>
+            <div className="max-w-full flex-none">{children}</div>
         </div>
     );
 }

@@ -356,7 +356,7 @@ export default function Tasks({ schedule, library }: { schedule: ScheduleStatusD
 
                     {showEligible && (
                         <div className="overflow-hidden rounded-lg border border-line bg-canvas/60">
-                            <table className="w-full text-left text-xs">
+                            <table className="w-full text-left text-xs wrap-anywhere">
                                 <thead className="text-faint">
                                     <tr className="border-b border-line">
                                         <th className="px-3 py-2 font-medium">{t('tasks.colSeries')}</th>
