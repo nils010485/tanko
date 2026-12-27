@@ -776,7 +776,7 @@ export const fr: typeof import('./en.js').en = {
         'Les séries sans nouveau chapitre depuis anormalement longtemps vu leur rythme sont cherchées sur les autres sources ; une source avec davantage de chapitres est suggérée. Un sondage infructueux (pause probable de la série) espace les prochaines tentatives',
     'settings.autoMigrateExactMatch': 'Migrer automatiquement les correspondances exactes',
     'settings.autoMigrateExactMatchHint':
-        'Les suggestions dont le titre correspond à 100 % sont appliquées immédiatement, sans confirmation ; celles à 90-99 % restent affichées dans la bannière de la bibliothèque',
+        'En cas de panne ou de source incomplète ou stagnante, la migration automatique exige un titre ou un alias identique, la couverture des chapitres connus et un test de pages réussi. Si cette option est désactivée, toute migration demande confirmation.',
 
     'schedule.coversTitle': 'Cache des vignettes',
     'schedule.coversHint': 'Régénère le cache des vignettes (premier chapitre) pour toutes les séries de la bibliothèque',

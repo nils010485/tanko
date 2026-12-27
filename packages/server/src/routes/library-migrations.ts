@@ -31,6 +31,9 @@ export function registerLibraryMigrationsRoutes(app: FastifyInstance, deps: Libr
                 }
                 try {
                     const outcome = await failover.maybeMigrate({ id: entry.id, sourceId: entry.sourceId, title: entry.title });
+                    if (outcome !== 'none') {
+                        publishEntry(entry.id);
+                    }
                     return {
                         outcome,
                         detail: failoverDetail(outcome),

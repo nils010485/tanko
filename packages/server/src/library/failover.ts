@@ -1,18 +1,11 @@
-/**
- * Source failover: when an entry's source repeatedly fails (dead site,
- * Cloudflare wall, removed manga), find the same series on another healthy,
- * language-compatible source and migrate the entry - downloaded chapters keep
- * their local files (matched by chapter number) and a snapshot allows undo.
- *
- * High-confidence matches migrate automatically; ambiguous ones are stored as
- * a suggestion for the dashboard.
- */
-import type { SourceRegistry } from '@tanko/core';
-import type { SourceAlternativeDto } from '@tanko/shared';
+import { isDeepStrictEqual } from 'node:util';
+import type { ChapterInfo, SourceRegistry } from '@tanko/core';
+import type { LibraryEntryDto, SourceAlternativeDto } from '@tanko/shared';
 import type { SourceInfo } from '../import/service.js';
-import { AUTO_THRESHOLD, confidenceFor, REVIEW_THRESHOLD, stripTags, titleSimilarity } from '../import/similarity.js';
+import { AUTO_THRESHOLD, REVIEW_THRESHOLD, stripTags, titleSimilarity } from '../import/similarity.js';
 import { chapterAllowed, sourceUsable } from '../languages.js';
 import { withTimeout } from '../util/timeout.js';
+import { type ListedAlternative, rankAlternatives } from './migration-match.js';
 import type { LibraryStore, MigrationTarget } from './store.js';
 
 /** Healthy sources first (natives outrank them anyway - see findAlternative). */
@@ -92,9 +85,6 @@ export const OUTAGE_ESCALATION_MS = 3 * 60 * 60 * 1000;
  *  source quietly recovered. Closing resets the retry ladder of its failed
  *  jobs so they retry soon instead of waiting out their deep backoff slot. */
 export const OUTAGE_SILENCE_MS = 2 * 60 * 60 * 1000;
-/** Title-match score treated as an exact match for the opt-in auto-migration
- *  (float-safe 1.0). Suggestions below it always wait for confirmation. */
-const EXACT_MATCH_SCORE = 0.999;
 /** Title-match floor for automatic suggestions/migrations: below the import
  *  review threshold the match is not even worth reviewing - a 38 % lookalike
  *  must not burn a usability probe nor reach the dashboard. The manual
@@ -107,6 +97,7 @@ const MIN_SUGGESTION_SCORE = REVIEW_THRESHOLD;
  *  chapter/series is gone server-side - retrying the same URL can never
  *  succeed, so a failover probe is armed immediately. */
 export type FailureClass = 'infra' | 'content';
+export type DetectionOutcome = 'migrated' | 'suggested' | 'miss' | 'skipped';
 /** Deterministic server-side-removal signals. Everything else - non-image
  *  page (CDN error), HTTP 5xx, 429, timeouts, network errors - defaults to
  *  'infra': the conservative choice (wait, don't migrate on ambiguity). */
@@ -295,37 +286,55 @@ export class FailoverService {
      * must not hide the real host deeper in the source list.
      */
     async listAlternatives(entry: { id: number; sourceId: string; title: string }): Promise<SourceAlternativeDto[]> {
-        const preferred = this.opts.getPreferredLanguages();
-        const alternatives: SourceAlternativeDto[] = [];
-        for await (const candidates of this._crawlRounds(entry, { maxSources: PICKER_SOURCES, deadlineMs: PICKER_DEADLINE_MS })) {
-            const perSource = new Map<string, MigrationTarget>();
-            for (const candidate of candidates) {
-                if (!perSource.has(candidate.sourceId)) {
-                    perSource.set(candidate.sourceId, candidate);
-                }
-            }
-            for (const candidate of perSource.values()) {
-                if (alternatives.length >= MAX_PICKER_ALTERNATIVES) {
-                    break; // bound the latency: 6 distinct sources max
-                }
-                const alternative = await this._countChapters(candidate, preferred);
-                if (alternative) {
-                    alternatives.push(alternative);
-                }
-            }
-            if (alternatives.length >= MAX_PICKER_ALTERNATIVES) {
-                break;
-            }
-        }
+        const listed = await this._listCandidates(entry, this.opts.getPreferredLanguages(), 'picker');
+        const alternatives = listed.map(item => item.target);
         // linked provenances lead (the user validated them); then the richer source wins
         const linkedKeys = new Set(this.opts.store.listAlternatives(entry.id).map(row => `${row.source_id}\u0000${row.manga_id}`));
         const isLinked = (alternative: SourceAlternativeDto): boolean => linkedKeys.has(`${alternative.sourceId}\u0000${alternative.mangaId}`);
         return alternatives.sort((a, b) => Number(isLinked(b)) - Number(isLinked(a)) || b.chapterCount - a.chapterCount || (b.score ?? 0) - (a.score ?? 0));
     }
 
-    /** Chapters of a candidate in the preferred languages, null when the
-     * source is broken or carries none of them. */
-    private async _countChapters(candidate: MigrationTarget, preferred: string[]): Promise<SourceAlternativeDto | null> {
+    private async _listCandidates(
+        entry: { id: number; sourceId: string; title: string },
+        preferred: string[],
+        mode: 'picker' | 'detection' | 'outage',
+        dismissed?: LibraryEntryDto['dismissedMigration']
+    ): Promise<ListedAlternative[]> {
+        const alternatives: ListedAlternative[] = [];
+        const limits = mode === 'outage' ? {} : { maxSources: PICKER_SOURCES, deadlineMs: PICKER_DEADLINE_MS };
+        for await (const candidates of this._crawlRounds(entry, limits)) {
+            const tried = new Set<string>();
+            for (const candidate of candidates) {
+                if (tried.has(candidate.sourceId)) {
+                    continue;
+                }
+                if (mode !== 'picker' && ((candidate.score ?? 0) < MIN_SUGGESTION_SCORE || this._excludedTarget(candidate, dismissed))) {
+                    continue;
+                }
+                if (mode === 'outage' && !candidate.linked && tried.size >= MAX_VALIDATIONS_PER_ROUND) {
+                    break;
+                }
+                tried.add(candidate.sourceId);
+                const listed = await this._loadCandidate(candidate, preferred);
+                if (listed) {
+                    alternatives.push(listed);
+                    if (mode !== 'outage' && alternatives.length >= MAX_PICKER_ALTERNATIVES) {
+                        return alternatives;
+                    }
+                }
+            }
+        }
+        return alternatives;
+    }
+
+    private _excludedTarget(target: MigrationTarget, dismissed: LibraryEntryDto['dismissedMigration']): boolean {
+        return (
+            (dismissed?.sourceId === target.sourceId && dismissed.mangaId === target.mangaId) ||
+            !!this.opts.store.findEntryByManga(target.sourceId, target.mangaId)
+        );
+    }
+
+    private async _loadCandidate(candidate: MigrationTarget, preferred: string[]): Promise<ListedAlternative | null> {
         try {
             const adapter = await this.opts.registry.get(candidate.sourceId);
             if (!adapter) {
@@ -336,126 +345,44 @@ export class FailoverService {
                 VALIDATION_TIMEOUT_MS,
                 'chapter list timeout'
             );
-            const chapterCount = chapters.filter(chapter => chapterAllowed(chapter.language, preferred)).length;
-            return chapterCount > 0 ? { ...candidate, chapterCount } : null;
+            const usable = chapters.filter(chapter => chapterAllowed(chapter.language, preferred));
+            if (usable.some(chapter => !chapter.id || !chapter.title) || new Set(usable.map(chapter => chapter.id)).size !== usable.length) {
+                return null;
+            }
+            return usable.length ? { target: { ...candidate, chapterCount: usable.length }, adapter, chapters: usable } : null;
         } catch {
             return null; // a broken alternative is simply skipped
         }
     }
 
-    /**
-     * Probe healthier sources when the current one carries very few chapters
-     * and store a migration suggestion when an alternative offers at least
-     * twice as many (existing banner flow). `manual` runs (dashboard bulk
-     * tool) pass their own `maxChapters` and bypass the opt-in setting;
-     * automatic runs keep the default. Returns the outcome for the caller's
-     * budget bookkeeping: 'skipped' (detection disabled, threshold exceeded,
-     * probe already running, suggestion pending) crawled nothing and must
-     * cost nothing.
-     */
     async suggestIfIncomplete(
         entry: { id: number; sourceId: string; title: string },
         chapterCount: number,
         opts: { manual?: boolean; maxChapters?: number } = {}
-    ): Promise<'suggested' | 'miss' | 'skipped'> {
-        if (!opts.manual && !this.opts.isDetectionEnabled?.()) {
-            return 'skipped';
-        }
+    ): Promise<DetectionOutcome> {
         if (chapterCount > (opts.maxChapters ?? INCOMPLETE_SOURCE_CHAPTERS)) {
             return 'skipped';
         }
-        if (this.detectionRunning.has(entry.id) || this.opts.store.getEntry(entry.id)?.migrationSuggestion) {
-            return 'skipped';
-        }
-        const suggested = await this._probeAndSuggest(
-            entry,
-            chapterCount,
-            alternative => alternative.chapterCount >= Math.max(chapterCount, 2) * IMPROVEMENT_FACTOR,
-            'source incomplète'
-        );
-        return suggested ? 'suggested' : 'miss';
+        return this._detect(entry, Math.max(chapterCount, 2) * IMPROVEMENT_FACTOR, opts.manual ? 'manual' : 'incomplete');
     }
 
-    /**
-     * Probe the other sources when a series looks stalled relative to its
-     * own release rhythm (candidates come from the store's staleness
-     * tracking) and store a migration suggestion when an alternative offers
-     * at least STALLED_MARGIN_CHAPTERS more chapters. Suggestion only: the
-     * current source still answers, and a wrong migration costs more than a
-     * late one. Returns the outcome for the caller's back-off bookkeeping:
-     * 'skipped' (detection disabled, probe already running, suggestion
-     * pending) probed nothing and must move nothing.
-     */
-    async suggestIfStalled(entry: { id: number; sourceId: string; title: string }, chapterCount: number): Promise<'suggested' | 'miss' | 'skipped'> {
-        if (!this.opts.isStalledDetectionEnabled?.()) {
-            return 'skipped';
-        }
-        if (this.detectionRunning.has(entry.id) || this.opts.store.getEntry(entry.id)?.migrationSuggestion) {
-            return 'skipped';
-        }
-        const suggested = await this._probeAndSuggest(
-            entry,
-            chapterCount,
-            alternative => alternative.chapterCount >= chapterCount + STALLED_MARGIN_CHAPTERS,
-            'source sans nouveautés'
-        );
-        return suggested ? 'suggested' : 'miss';
+    async suggestIfStalled(entry: { id: number; sourceId: string; title: string }, chapterCount: number): Promise<DetectionOutcome> {
+        return this._detect(entry, chapterCount + STALLED_MARGIN_CHAPTERS, 'stalled');
     }
 
-    /** Shared probe core of the suggestion regimes: crawl the alternatives,
-     *  keep the first one satisfying the regime's predicate (never a target
-     *  the user dismissed), store the suggestion and notify. Returns true
-     *  when a suggestion was stored. */
-    private async _probeAndSuggest(
+    private async _detect(
         entry: { id: number; sourceId: string; title: string },
-        chapterCount: number,
-        isBetter: (alternative: SourceAlternativeDto) => boolean,
-        reason: string
-    ): Promise<boolean> {
-        this.detectionRunning.add(entry.id); // guards live in the callers
+        minimum: number,
+        mode: 'manual' | 'incomplete' | 'stalled'
+    ): Promise<DetectionOutcome> {
+        const enabled = mode === 'stalled' ? this.opts.isStalledDetectionEnabled : this.opts.isDetectionEnabled;
+        if ((mode !== 'manual' && !enabled?.()) || this.detectionRunning.has(entry.id) || this.opts.store.getEntry(entry.id)?.migrationSuggestion) {
+            return 'skipped';
+        }
+        this.detectionRunning.add(entry.id);
         try {
-            const alternatives = await this.listAlternatives(entry);
-            // the probe takes seconds of network: the entry may have been
-            // migrated, suggested or deleted meanwhile - re-read and bail out
-            const current = this.opts.store.getEntry(entry.id);
-            if (!current || current.migrationSuggestion || current.sourceId !== entry.sourceId) {
-                return false;
-            }
-            // never re-suggest a target the user explicitly dismissed
-            const dismissed = current.dismissedMigration;
-            const better = alternatives.find(
-                alternative =>
-                    (alternative.score ?? 0) >= MIN_SUGGESTION_SCORE &&
-                    isBetter(alternative) &&
-                    !(dismissed && dismissed.sourceId === alternative.sourceId && dismissed.mangaId === alternative.mangaId)
-            );
-            if (!better) {
-                return false;
-            }
-            // exact match + opt-in setting: migrate right away instead of
-            // queuing a suggestion the user would trivially confirm
-            if ((better.score ?? 0) >= EXACT_MATCH_SCORE && this.opts.isAutoMigrateExactEnabled?.()) {
-                // same probe lock/cooldown as maybeMigrate: a detection crawl
-                // must not migrate while an outage probe owns the entry
-                if (!this.tryBeginProbe(entry.id)) {
-                    return false;
-                }
-                try {
-                    const result = await this.opts.store.migrateEntry(entry.id, better);
-                    this.opts.afterMigrate?.(entry.id);
-                    this.opts.onAutoMigrate?.(entry, better, result.kept, result.total);
-                    this._log(
-                        `[failover] "${entry.title}" migré automatiquement vers ${better.sourceLabel} (correspondance exacte, ${result.kept}/${result.total} chapitres conservés)`
-                    );
-                } finally {
-                    this.endProbe(entry.id);
-                }
-                return true;
-            }
-            this.opts.store.setMigrationSuggestion(entry.id, better);
-            this.opts.onSuggestion?.(entry, better, chapterCount);
-            this._log(`[failover] "${entry.title}" : ${reason} (${chapterCount} ch.), suggestion ${better.sourceLabel} (${better.chapterCount} ch.)`);
-            return true;
+            const outcome = await this._selectMigration(entry, mode !== 'manual', { minimum, enabled: mode === 'manual' ? undefined : enabled });
+            return outcome === 'none' ? 'miss' : outcome;
         } finally {
             this.detectionRunning.delete(entry.id);
         }
@@ -486,95 +413,102 @@ export class FailoverService {
         this.probing.delete(entryId);
     }
 
-    /**
-     * Try to migrate an entry to a healthier source.
-     * auto=true: apply only high-confidence matches, otherwise store a suggestion.
-     * Returns 'migrated' | 'suggested' | 'none'.
-     */
     async maybeMigrate(entry: { id: number; sourceId: string; title: string }, auto = true): Promise<'migrated' | 'suggested' | 'none'> {
-        const preferred = this.opts.getPreferredLanguages();
-        for await (const candidates of this._crawlRounds(entry)) {
-            // validate in score order: the best match may sit on a broken
-            // connector, the runner-up on a perfectly usable source
-            const triedSources = new Set<string>();
-            for (const candidate of candidates) {
-                if (triedSources.has(candidate.sourceId)) {
-                    continue;
-                }
-                triedSources.add(candidate.sourceId);
-                if (!candidate.linked && triedSources.size > MAX_VALIDATIONS_PER_ROUND) {
-                    break; // bound the latency: 4 distinct sources max per round
-                }
-                if ((candidate.score ?? 0) < MIN_SUGGESTION_SCORE) {
-                    break; // candidates are score-sorted: the rest is only weaker
-                }
-                const chapterCount = await this._usableChapterCount(entry, candidate, preferred);
-                if (chapterCount !== null) {
-                    return this._commitMigration(entry, { ...candidate, chapterCount }, auto);
-                }
+        return this._selectMigration(entry, auto);
+    }
+
+    private async _selectMigration(
+        entry: { id: number; sourceId: string; title: string },
+        auto: boolean,
+        detection?: { minimum: number; enabled?: () => boolean }
+    ): Promise<'migrated' | 'suggested' | 'none'> {
+        const current = this.opts.store.getEntry(entry.id);
+        if (!current || current.sourceId !== entry.sourceId || current.title !== entry.title || current.migrationSuggestion) {
+            return 'none';
+        }
+        const preferred = [...this.opts.getPreferredLanguages()];
+        const automatic = auto && !!this.opts.isAutoMigrateExactEnabled?.();
+        const listed = await this._listCandidates(entry, preferred, detection ? 'detection' : 'outage', current.dismissedMigration);
+        const chapters = this.opts.store.listChapters(entry.id);
+        const ranked = rankAlternatives(current, chapters, listed);
+        for (const candidate of ranked) {
+            if (detection && candidate.target.chapterCount < detection.minimum) {
+                continue;
             }
+            const apply = automatic && candidate.exact && candidate.complete;
+            if ((!detection || apply) && !(await this._hasPages(current, candidate))) {
+                continue;
+            }
+            if (
+                (detection?.enabled && !detection.enabled()) ||
+                !isDeepStrictEqual(preferred, this.opts.getPreferredLanguages()) ||
+                (apply && (!this.opts.isAutoMigrateExactEnabled?.() || !isDeepStrictEqual(chapters, this.opts.store.listChapters(entry.id))))
+            ) {
+                return 'none';
+            }
+            return this._commitMigration(current, candidate, apply, !!detection);
         }
         return 'none';
     }
 
-    /** Full usability probe: preferred-language chapters AND a working page
-     * list (a connector can list chapters but serve broken pages, as the
-     * MangaHere war.jpg grab showed). Failures are logged and swallowed -
-     * the hunt simply moves to the next candidate. Returns the number of
-     * preferred-language chapters, null when the candidate is unusable. */
-    private async _usableChapterCount(entry: { title: string }, candidate: MigrationTarget, preferred: string[]): Promise<number | null> {
+    private async _hasPages(entry: LibraryEntryDto, candidate: ListedAlternative & { probe: ChapterInfo }): Promise<boolean> {
+        const { target, adapter, probe } = candidate;
         try {
-            const adapter = await this.opts.registry.get(candidate.sourceId);
-            if (!adapter) {
-                return null;
-            }
-            const chapters = await withTimeout(
-                adapter.getChapters({ id: candidate.mangaId, title: candidate.mangaTitle }, { languages: preferred }),
-                VALIDATION_TIMEOUT_MS,
-                'chapter list timeout'
-            );
-            const usable = chapters.filter(item => chapterAllowed(item.language, preferred));
-            if (!usable.length) {
-                this._log(`[failover] "${entry.title}" : ${candidate.sourceLabel} ne sert aucun chapitre dans les langues préférées`);
-                return null;
-            }
             const pages = await withTimeout(
-                adapter.getPages({ id: candidate.mangaId, title: candidate.mangaTitle }, { id: usable[0].id, title: usable[0].title }),
+                adapter.getPages({ id: target.mangaId, title: target.mangaTitle }, probe),
                 PAGE_PROBE_TIMEOUT_MS,
                 'page list timeout'
             );
-            if (!pages.length) {
+            if (!pages[0]?.trim()) {
                 throw new Error('page list is empty');
             }
-            return usable.length;
+            return true;
         } catch (error) {
-            this._log(`[failover] "${entry.title}" : ${candidate.sourceLabel} inutilisable (${(error as Error).message})`);
-            return null;
+            this._log(`[failover] "${entry.title}" : ${target.sourceLabel} inutilisable (${(error as Error).message})`);
+            return false;
         }
     }
 
     /** Store or apply a validated migration target. */
-    private async _commitMigration(
-        entry: { id: number; sourceId: string; title: string },
-        target: MigrationTarget,
-        auto: boolean
-    ): Promise<'migrated' | 'suggested' | 'none'> {
+    private _commitMigration(entry: LibraryEntryDto, candidate: ListedAlternative, apply: boolean, detection: boolean): 'migrated' | 'suggested' | 'none' {
+        const { target, adapter, chapters } = candidate;
         const current = this.opts.store.getEntry(entry.id);
-        if (!current || current.sourceId !== entry.sourceId) {
+        if (
+            !current ||
+            current.sourceId !== entry.sourceId ||
+            current.mangaId !== entry.mangaId ||
+            current.title !== entry.title ||
+            current.chapterCount !== entry.chapterCount ||
+            current.hidden !== entry.hidden ||
+            current.paused !== entry.paused ||
+            !isDeepStrictEqual(current.aliases, entry.aliases) ||
+            current.migrationSuggestion ||
+            this._excludedTarget(target, current.dismissedMigration)
+        ) {
             return 'none';
         }
-        const confidence = confidenceFor(target.score);
-        if (confidence === 'auto' && auto) {
-            const result = await this.opts.store.migrateEntry(entry.id, target);
-            this.opts.afterMigrate?.(entry.id);
-            this._log(`[failover] "${entry.title}" migré vers ${target.sourceLabel} (${result.kept}/${result.total} chapitres conservés)`);
-            return 'migrated';
+        if (apply) {
+            if (detection && !this.tryBeginProbe(entry.id)) {
+                return 'none';
+            }
+            try {
+                const result = this.opts.store.applyListedMigration(entry, { ...target, sourceLabel: adapter.label }, chapters);
+                if (!result) {
+                    return 'none';
+                }
+                this.opts.afterMigrate?.(entry.id);
+                this.opts.onAutoMigrate?.(entry, target, result.kept, result.total);
+                this._log(`[failover] "${entry.title}" migré vers ${target.sourceLabel} (${result.kept}/${result.total} chapitres conservés)`);
+                return 'migrated';
+            } finally {
+                if (detection) {
+                    this.endProbe(entry.id);
+                }
+            }
         }
         this.opts.store.setMigrationSuggestion(entry.id, target);
-        const updated = this.opts.store.getEntry(entry.id);
-        if (updated?.migrationSuggestion) {
-            this.opts.onSuggestion?.(entry, updated.migrationSuggestion, updated.chapterCount);
-        }
+        this.opts.onSuggestion?.(entry, target, current.chapterCount);
+        this._log(`[failover] "${entry.title}" : suggestion ${target.sourceLabel} (${target.chapterCount} ch.)`);
         return 'suggested';
     }
 }

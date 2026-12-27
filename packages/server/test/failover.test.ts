@@ -260,7 +260,12 @@ describe('opt-in auto-migration on exact matches (autoMigrateExactMatch)', () =>
 
     beforeAll(async () => {
         autoFailover = new FailoverService({
-            registry: registry as never,
+            registry: {
+                get: async (id: string) => ({
+                    ...adapters[id],
+                    searchMangas: async () => [{ id: 'ax', title: adapters[id].label }]
+                })
+            } as never,
             store,
             listSources: async () => sourceInfos,
             getPreferredLanguages: () => ['en'],
@@ -281,11 +286,21 @@ describe('opt-in auto-migration on exact matches (autoMigrateExactMatch)', () =>
         expect(afterMigrate).not.toHaveBeenCalled();
     });
 
+    it('keeps the manual better-source scan suggestion-only even with automatic migration enabled', async () => {
+        store.setMigrationSuggestion(autoId, null);
+        autoExactEnabled = true;
+        const entry = store.getEntry(autoId)!;
+        expect(await autoFailover.suggestIfIncomplete(entry, 8, { manual: true })).toBe('suggested');
+        expect(store.getEntry(autoId)?.sourceId).toBe('current');
+        expect(store.getEntry(autoId)?.migrationSuggestion?.sourceId).toBe('richer');
+        expect(await autoFailover.maybeMigrate(entry)).toBe('none');
+    });
+
     it('migrates immediately on an exact match once enabled', async () => {
         store.setMigrationSuggestion(autoId, null);
         autoExactEnabled = true;
         afterMigrate.mockClear();
-        expect(await autoFailover.suggestIfIncomplete({ id: autoId, sourceId: 'current', title: 'Starved Series' }, 8)).toBe('suggested');
+        expect(await autoFailover.suggestIfIncomplete({ id: autoId, sourceId: 'current', title: 'Starved Series' }, 8)).toBe('migrated');
         const entry = store.getEntry(autoId);
         expect(entry?.sourceId).toBe('richer');
         expect(entry?.migrationSuggestion).toBeUndefined();
@@ -360,21 +375,53 @@ describe('minimum match score (weak lookalikes)', () => {
 });
 
 describe('outage failover (maybeMigrate)', () => {
+    it.each([
+        ['The Return of the Legendary Hero Season 1', 'The Return of the Legendary Hero Season 2'],
+        ['The Return of the Legendary Hero Part 1', 'The Return of the Legendary Hero Part 2'],
+        ['The Return of the Legendary Hero Vol. 1', 'The Return of the Legendary Hero Vol. 2'],
+        ['Starved Series', 'Series Starved']
+    ])('requires confirmation for %s → %s', async (title, other) => {
+        const { entry } = await store.addEntry({ sourceId: 'current', mangaId: other, title, backlog: 'ignore' });
+        const local = new FailoverService({
+            registry: { get: async () => adapterWith(100, other) } as never,
+            store,
+            listSources: async () => [sourceInfos[1]],
+            getPreferredLanguages: () => ['en'],
+            isAutoMigrateExactEnabled: () => true
+        });
+        expect(await local.maybeMigrate(entry)).toBe('suggested');
+        expect(store.getEntry(entry.id)?.sourceId).toBe('current');
+    });
+
+    it('never applies a regression in chapter coverage, even with an exact title', async () => {
+        const { entry } = await store.addEntry({ sourceId: 'current', mangaId: 'short', title: 'Starved Series', backlog: 'ignore' });
+        const local = new FailoverService({
+            registry: registry as never,
+            store,
+            listSources: async () => [sourceInfos[2]],
+            getPreferredLanguages: () => ['en'],
+            isAutoMigrateExactEnabled: () => true
+        });
+        expect(await local.maybeMigrate(entry)).toBe('suggested');
+        expect(store.getEntry(entry.id)?.migrationSuggestion?.chapterCount).toBe(3);
+    });
+
     it('stores the probed chapter count on the suggestion - never “0 chapters”', async () => {
         const { entry } = await store.addEntry({ sourceId: 'current', mangaId: 'om', title: 'Starved Series', backlog: 'ignore' });
         expect(await failover.maybeMigrate({ id: entry.id, sourceId: 'current', title: entry.title }, false)).toBe('suggested');
         const suggestion = store.getEntry(entry.id)?.migrationSuggestion;
-        expect(suggestion?.sourceId).toBe('poorer'); // score tie with 'richer': label order wins
-        expect(suggestion?.chapterCount).toBe(3); // counted during the usability probe
+        expect(suggestion?.sourceId).toBe('richer');
+        expect(suggestion?.chapterCount).toBe(120);
     });
 
     it('calls afterMigrate when the migration is applied, never when only suggested', async () => {
         const afterMigrate = vi.fn();
         const local = new FailoverService({
-            registry: registry as never,
+            registry: { get: async (id: string) => ({ ...adapters[id], searchMangas: async () => [{ id: 'af', title: 'Starved Series' }] }) } as never,
             store,
             listSources: async () => sourceInfos,
             getPreferredLanguages: () => ['en'],
+            isAutoMigrateExactEnabled: () => true,
             afterMigrate
         });
         const { entry } = await store.addEntry({ sourceId: 'current', mangaId: 'af', title: 'Starved Series', backlog: 'ignore' });
@@ -385,6 +432,98 @@ describe('outage failover (maybeMigrate)', () => {
         store.setMigrationSuggestion(entry.id, null);
         expect(await local.maybeMigrate({ id: entry.id, sourceId: 'current', title: entry.title }, true)).toBe('migrated');
         expect(afterMigrate).toHaveBeenCalledWith(entry.id);
+    });
+});
+
+describe('automatic target validation', () => {
+    async function setup(key: string) {
+        const { entry } = await store.addEntry({ sourceId: 'current', mangaId: key, title: 'Target Series', backlog: 'ignore' });
+        const adapter = adapterWith(20, entry.title);
+        const getChapters = vi.fn(adapter.getChapters);
+        const getPages = vi.fn(async (_manga: unknown, _chapter: { title: string }) => ['page']);
+        const onAutoMigrate = vi.fn();
+        const onSuggestion = vi.fn();
+        const settings = { auto: true, languages: ['en'] };
+        const target = { sourceId: 'rescue', sourceLabel: 'Rescue', mangaId: key, mangaTitle: entry.title };
+        const service = new FailoverService({
+            registry: { get: async () => ({ ...adapter, getChapters, getPages, searchMangas: async () => [{ id: key, title: target.mangaTitle }] }) } as never,
+            store,
+            listSources: async () => [{ id: 'rescue', label: 'Rescue', kind: 'native', tags: ['English'] }],
+            getPreferredLanguages: () => settings.languages,
+            isAutoMigrateExactEnabled: () => settings.auto,
+            isDetectionEnabled: () => true,
+            isStalledDetectionEnabled: () => true,
+            onAutoMigrate,
+            onSuggestion
+        });
+        return { service, entry, settings, target, getChapters, getPages, onAutoMigrate, onSuggestion };
+    }
+
+    it('uses the single verified listing and notifies once before allowing rollback', async () => {
+        const { service, entry, getChapters, getPages, onAutoMigrate, onSuggestion } = await setup('single-read');
+        getChapters.mockResolvedValueOnce(await adapterWith(20, entry.title).getChapters()).mockResolvedValue([]);
+        expect(await service.suggestIfStalled(entry, entry.chapterCount)).toBe('migrated');
+        expect(getChapters).toHaveBeenCalledTimes(1);
+        expect(getPages.mock.calls[0][1].title).toBe('Chapter 20');
+        expect(store.getEntry(entry.id)).toMatchObject({ sourceId: 'rescue', chapterCount: 20 });
+        expect(onAutoMigrate).toHaveBeenCalledTimes(1);
+        expect(onSuggestion).not.toHaveBeenCalled();
+        expect(store.rollbackMigration(entry.id)).toBe(true);
+        expect(store.getEntry(entry.id)).toMatchObject({ sourceId: 'current', chapterCount: 8 });
+    });
+
+    it('checks a failed chapter instead of the first chapter', async () => {
+        const { service, entry, getPages } = await setup('failed-chapter');
+        store.markChapter(entry.id, 'c5', 'failed');
+        expect(await service.maybeMigrate(entry)).toBe('migrated');
+        expect(getPages.mock.calls[0][1].title).toBe('Chapter 5');
+    });
+
+    it('rejects broken pages during incomplete-source detection', async () => {
+        const { service, entry, getPages, onAutoMigrate } = await setup('broken-pages');
+        getPages.mockResolvedValue([]);
+        expect(await service.suggestIfIncomplete(entry, entry.chapterCount)).toBe('miss');
+        expect(getPages).toHaveBeenCalledTimes(1);
+        expect(onAutoMigrate).not.toHaveBeenCalled();
+        expect(store.getEntry(entry.id)?.canRollbackMigration).toBe(false);
+    });
+
+    it('does not reapply a refused source on failure', async () => {
+        const { service, entry, target, getPages } = await setup('refused');
+        store.dismissMigrationSuggestion(entry.id, target);
+        expect(await service.maybeMigrate(entry)).toBe('none');
+        expect(getPages).not.toHaveBeenCalled();
+        expect(store.getEntry(entry.id)?.migrationSuggestion).toBeUndefined();
+    });
+
+    it.each(['auto', 'language', 'identity'])('abandons the switch when %s changes during validation', async change => {
+        const { service, entry, getPages, settings } = await setup(`changed-${change}`);
+        getPages.mockImplementation(async () => {
+            if (change === 'auto') settings.auto = false;
+            if (change === 'language') settings.languages = ['fr'];
+            if (change === 'identity') database.db.prepare("UPDATE library SET manga_id = 'replaced' WHERE id = ?").run(entry.id);
+            return ['page'];
+        });
+        expect(await service.maybeMigrate(entry)).toBe('none');
+        expect(store.getEntry(entry.id)).toMatchObject({ sourceId: 'current', canRollbackMigration: false });
+    });
+
+    it('accepts a normalized alias but rejects an alias that changes the season', async () => {
+        const { service, entry, target } = await setup('alias-guard');
+        store.setAliases(entry.id, ['Other Name Season 2', 'Other Name']);
+        target.mangaTitle = 'Other Name Season 2';
+        expect(await service.maybeMigrate(entry)).toBe('suggested');
+        store.setMigrationSuggestion(entry.id, null);
+        target.mangaTitle = 'OTHER-NAME';
+        expect(await service.maybeMigrate(entry)).toBe('migrated');
+    });
+
+    it('requires confirmation if some numbers are missing despite a larger catalog', async () => {
+        const { service, entry, getChapters, onSuggestion } = await setup('gaps');
+        getChapters.mockResolvedValue((await adapterWith(20, entry.title).getChapters()).filter(chapter => chapter.id !== 'c4'));
+        expect(await service.maybeMigrate(entry)).toBe('suggested');
+        expect(onSuggestion).toHaveBeenCalledOnce();
+        expect(store.getEntry(entry.id)?.sourceId).toBe('current');
     });
 });
 
@@ -402,7 +541,17 @@ describe('linked provenances (library_alternatives)', () => {
     it('are the failover’s first migration target when the source dies', async () => {
         const { entry } = await store.addEntry({ sourceId: 'current', mangaId: 'lm', title: 'Linked Rescue', backlog: 'ignore' });
         await store.addAlternative(entry.id, { sourceId: 'richer', mangaId: 'lm-2', title: 'Linked Rescue' });
-        expect(await failover.maybeMigrate({ id: entry.id, sourceId: 'current', title: 'Linked Rescue' })).toBe('migrated');
+        expect(await failover.maybeMigrate(entry)).toBe('suggested');
+        expect(store.getEntry(entry.id)?.migrationSuggestion?.sourceId).toBe('richer');
+        store.setMigrationSuggestion(entry.id, null);
+        const enabled = new FailoverService({
+            registry: registry as never,
+            store,
+            listSources: async () => sourceInfos,
+            getPreferredLanguages: () => ['en'],
+            isAutoMigrateExactEnabled: () => true
+        });
+        expect(await enabled.maybeMigrate(entry)).toBe('migrated');
         const migrated = store.getEntry(entry.id);
         expect(migrated?.sourceId).toBe('richer');
         expect(migrated?.mangaId).toBe('lm-2');

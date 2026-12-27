@@ -11,7 +11,13 @@ import type { LibraryEntryDto, ScheduleStatusDto } from '@tanko/shared';
 import { Cron } from 'croner';
 import type { Database } from '../db.js';
 import type { DownloadQueue } from '../downloader/queue.js';
-import { DOWNLOAD_FAILOVER_FAILURES, INCOMPLETE_SOURCE_CHAPTERS, OUTAGE_SILENCE_MS, SOURCE_OUTAGE_ENTRIES } from '../library/failover.js';
+import {
+    type DetectionOutcome,
+    DOWNLOAD_FAILOVER_FAILURES,
+    INCOMPLETE_SOURCE_CHAPTERS,
+    OUTAGE_SILENCE_MS,
+    SOURCE_OUTAGE_ENTRIES
+} from '../library/failover.js';
 import { mergeNotificationSettings, type NotificationEvent, type NotificationSettings, notificationEnabled, sendNotification } from '../library/notify.js';
 import type { ChapterRow, LibraryStore } from '../library/store.js';
 import type { EventBus } from '../ws.js';
@@ -99,10 +105,10 @@ export class Scheduler {
                     entry: { id: number; sourceId: string; title: string },
                     chapterCount: number,
                     opts?: { manual?: boolean; maxChapters?: number }
-                ): Promise<'suggested' | 'miss' | 'skipped'>;
+                ): Promise<DetectionOutcome>;
                 /** Stalled-source detection: opt-in via the Settings toggle;
                  *  candidates and back-off state live in the store. */
-                suggestIfStalled?(entry: { id: number; sourceId: string; title: string }, chapterCount: number): Promise<'suggested' | 'miss' | 'skipped'>;
+                suggestIfStalled?(entry: { id: number; sourceId: string; title: string }, chapterCount: number): Promise<DetectionOutcome>;
             };
         }
     ) {
@@ -230,6 +236,9 @@ export class Scheduler {
                     }
                     try {
                         const outcome = await this.opts.failover.maybeMigrate({ id: entry.id, sourceId: entry.sourceId, title: entry.title });
+                        if (outcome !== 'none') {
+                            this._publishEntryUpdated(entry.id);
+                        }
                         this.opts.events.publishLog({
                             level: outcome === 'migrated' ? 'info' : 'warn',
                             category: 'failover',
@@ -343,7 +352,7 @@ export class Scheduler {
 
     private async _runProbePass(
         entries: { id: number; sourceId: string; title: string; chapterCount: number }[],
-        probe: ((entry: { id: number; sourceId: string; title: string }, chapterCount: number) => Promise<'suggested' | 'miss' | 'skipped'>) | undefined,
+        probe: ((entry: { id: number; sourceId: string; title: string }, chapterCount: number) => Promise<DetectionOutcome>) | undefined,
         probes: number,
         onOutcome?: (entry: { id: number }, suggested: boolean) => void
     ): Promise<number> {
@@ -351,7 +360,7 @@ export class Scheduler {
             if (probes >= DETECTION_PROBES) {
                 break;
             }
-            let outcome: 'suggested' | 'miss' | 'skipped' | undefined;
+            let outcome: DetectionOutcome | undefined;
             try {
                 outcome = await probe?.({ id: entry.id, sourceId: entry.sourceId, title: entry.title }, entry.chapterCount);
             } catch {
@@ -370,12 +379,10 @@ export class Scheduler {
             }
             probes++;
             // hit or miss, the outcome drives the back-off
-            onOutcome?.(entry, outcome === 'suggested');
-            if (outcome === 'suggested') {
-                const updated = this.opts.store.getEntry(entry.id);
-                if (updated) {
-                    this.opts.events.publish({ type: 'library.updated', entry: updated });
-                }
+            const hit = outcome === 'suggested' || outcome === 'migrated';
+            onOutcome?.(entry, hit);
+            if (hit) {
+                this._publishEntryUpdated(entry.id);
             }
             await new Promise(resolve => setTimeout(resolve, 250));
         }

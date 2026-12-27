@@ -5,13 +5,15 @@
  * failover's migration suggestions.
  */
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import type { ChapterInfo } from '@tanko/core';
 import { listChapterEntries } from '../downloader/paths.js';
 import type { DownloadQueue } from '../downloader/queue.js';
 import { parseChapterNumber } from '../import/scanner.js';
 import { chapterAllowed } from '../languages.js';
 import { loadSettings } from '../scheduler/settings.js';
 import { withTimeout } from '../util/timeout.js';
-import { enqueueNewChapters, enqueueSelected, markChaptersQueued } from './chapters.js';
+import { enqueueNewChapters, enqueueSelected, jobsTableExists, markChaptersQueued } from './chapters.js';
 import type { StoreContext } from './context.js';
 import { createChapterDiskChecker, getEntryRow, seriesDirectory } from './context.js';
 import type { ChapterRow, EntryRow, MigrationTarget } from './rows.js';
@@ -48,12 +50,37 @@ export async function migrateEntry(ctx: StoreContext, entryId: number, target: M
         2 * 60 * 1000,
         `getChapters(${target.mangaTitle})`
     );
+    if (!isDeepStrictEqual(preferred, ctx.getPreferredLanguages?.() ?? [])) {
+        throw new Error('Les langues préférées ont changé pendant la migration');
+    }
+    const result = applyListedMigration(
+        ctx,
+        { id: entryId, sourceId: row.source_id, mangaId: row.manga_id, title: row.title },
+        { ...target, sourceLabel: source.label },
+        chapters.filter(chapter => chapterAllowed(chapter.language, preferred))
+    );
+    if (!result) {
+        throw new Error(`Library entry ${entryId} changed or has pending downloads during migration`);
+    }
+    return result;
+}
+
+export function applyListedMigration(
+    ctx: StoreContext,
+    entry: { id: number; sourceId: string; mangaId: string; title: string },
+    target: MigrationTarget,
+    chapters: ChapterInfo[]
+): { kept: number; total: number } | null {
+    if (!chapters.length) {
+        throw new Error('Aucun chapitre disponible dans les langues préférées');
+    }
+    const entryId = entry.id;
     const current = getEntryRow(ctx, entryId);
-    if (!current || current.source_id !== row.source_id || current.manga_id !== row.manga_id) {
-        throw new Error(`Library entry ${entryId} changed during migration`);
+    if (!current) {
+        return null;
     }
     const disk = diskByNumber(seriesDirectory(ctx, entryId, current));
-    const isOnDisk = createChapterDiskChecker(ctx, source.label, target.mangaTitle, {
+    const isOnDisk = createChapterDiskChecker(ctx, target.sourceLabel, target.mangaTitle, {
         id: entryId,
         directory: current.directory
     });
@@ -61,8 +88,14 @@ export async function migrateEntry(ctx: StoreContext, entryId: number, target: M
     const now = new Date().toISOString();
     return ctx.db.transaction(() => {
         const latest = getEntryRow(ctx, entryId);
-        if (!latest || latest.source_id !== row.source_id || latest.manga_id !== row.manga_id) {
-            throw new Error(`Library entry ${entryId} changed during migration`);
+        if (!latest || latest.source_id !== entry.sourceId || latest.manga_id !== entry.mangaId || latest.title !== entry.title) {
+            return null;
+        }
+        if (
+            jobsTableExists(ctx) &&
+            ctx.db.prepare("SELECT 1 FROM download_jobs WHERE entry_id = ? AND status IN ('queued', 'downloading') LIMIT 1").get(entryId)
+        ) {
+            return null;
         }
         snapshotEntry(ctx, entryId, 'failover');
         const downloaded = downloadedByNumber(ctx, entryId);
@@ -74,17 +107,12 @@ export async function migrateEntry(ctx: StoreContext, entryId: number, target: M
                     migration_suggestion = NULL, migration_dismissed = NULL, check_failures = 0, last_checked_at = ?,
                     staleness_misses = 0, staleness_next_probe_at = NULL WHERE id = ?`
             )
-            .run(target.sourceId, source.label, target.mangaId, target.mangaTitle, target.url || null, now, entryId);
+            .run(target.sourceId, target.sourceLabel, target.mangaId, target.mangaTitle, target.url || null, now, entryId);
 
         const insert = ctx.db.prepare(SQL_INSERT_CHAPTER_FULL);
         let kept = 0;
-        let total = 0;
         const listedNumbers = new Set<number>();
         for (const chapter of chapters) {
-            if (!chapterAllowed(chapter.language, preferred)) {
-                continue;
-            }
-            total++;
             const number = parseChapterNumber(chapter.title);
             if (number !== null) {
                 listedNumbers.add(number);
@@ -109,7 +137,7 @@ export async function migrateEntry(ctx: StoreContext, entryId: number, target: M
             }
         }
         ctx.db.prepare('DELETE FROM library_alternatives WHERE entry_id = ? AND source_id = ? AND manga_id = ?').run(entryId, target.sourceId, target.mangaId);
-        return { kept, total };
+        return { kept, total: chapters.length };
     });
 }
 
@@ -120,14 +148,6 @@ export async function migrateEntry(ctx: StoreContext, entryId: number, target: M
  *  when both the entry's autoDownload and the scheduler's autoDownload
  *  setting are on. */
 export function resumeDownloadsAfterMigration(ctx: StoreContext, entryId: number, queue: DownloadQueue): number {
-    const activeJobs = ctx.db
-        .prepare("SELECT id FROM download_jobs WHERE entry_id = ? AND status IN ('queued', 'downloading')")
-        .all(entryId) as unknown as Array<{
-        id: number;
-    }>;
-    for (const job of activeJobs) {
-        queue.cancel(job.id);
-    }
     const titles = (
         ctx.db.prepare("SELECT chapter_title FROM download_jobs WHERE entry_id = ? AND status = 'failed'").all(entryId) as unknown as Array<{
             chapter_title: string;

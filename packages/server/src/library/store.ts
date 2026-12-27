@@ -10,7 +10,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import type { SourceRegistry } from '@tanko/core';
+import type { ChapterInfo, SourceRegistry } from '@tanko/core';
 import type { DeadSeriesDto, LibraryEntryDto } from '@tanko/shared';
 import type { Database } from '../db.js';
 import { countLocalChapters, directoryKey } from '../downloader/paths.js';
@@ -631,7 +631,10 @@ export class LibraryStore {
         return migration.migrateEntry(this.ctx, entryId, target);
     }
 
-    /** Resume the downloads after a migration: old-source failures + the chapters the new source lists. */
+    applyListedMigration(entry: LibraryEntryDto, target: MigrationTarget, listing: ChapterInfo[]) {
+        return migration.applyListedMigration(this.ctx, entry, target, listing);
+    }
+
     resumeDownloadsAfterMigration(entryId: number, queue: DownloadQueue): number {
         return migration.resumeDownloadsAfterMigration(this.ctx, entryId, queue);
     }

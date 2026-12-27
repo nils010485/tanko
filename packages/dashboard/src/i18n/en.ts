@@ -735,7 +735,7 @@ export const en = {
         'Series without a new chapter for unusually long given their own rhythm are searched on the other sources; a source with more chapters is suggested. An unfruitful probe (probable hiatus) backs off before retrying',
     'settings.autoMigrateExactMatch': 'Auto-migrate exact matches',
     'settings.autoMigrateExactMatchHint':
-        'Migration suggestions whose title matches 100% are applied immediately, without confirmation; suggestions at 90-99% still show up in the library banner',
+        'For failed, incomplete or stalled sources, automatic migration requires an exact title or alias, coverage of known chapters and a successful page list check. When disabled, all migrations require confirmation.',
 
     'schedule.coversTitle': 'Thumbnail cache',
     'schedule.coversHint': 'Rebuilds the first-chapter cover cache for every series in the library',

@@ -29,7 +29,7 @@ export function registerLibraryChaptersRoutes(app: FastifyInstance, deps: Librar
                     void failover
                         .suggestIfIncomplete({ id: checked.id, sourceId: checked.sourceId, title: checked.title }, checked.chapterCount)
                         .then(outcome => {
-                            if (outcome === 'suggested') {
+                            if (outcome === 'suggested' || outcome === 'migrated') {
                                 publishEntry(checked.id);
                             }
                         })

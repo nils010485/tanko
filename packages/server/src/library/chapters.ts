@@ -23,7 +23,7 @@ import { jobChapterNotLostSql, jobEntryActiveSql, SQL_INSERT_CHAPTER_FULL, SQL_I
  *  DownloadQueue, possibly after the store - cached once found). */
 const jobsTableSeen = new WeakSet<object>();
 
-function jobsTableExists(ctx: StoreContext): boolean {
+export function jobsTableExists(ctx: StoreContext): boolean {
     if (jobsTableSeen.has(ctx.db)) {
         return true;
     }

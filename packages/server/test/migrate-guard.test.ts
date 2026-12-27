@@ -69,6 +69,18 @@ afterAll(async () => {
 });
 
 describe('POST /api/library/:entryId/migrate under running downloads', () => {
+    it('applies a confirmed suggestion and allows the user to undo it', async () => {
+        const { entry } = await store.addEntry({ sourceId: 'old', mangaId: 'confirm', title: 'Confirmed', autoDownload: false, backlog: 'ignore' });
+        store.setMigrationSuggestion(entry.id, { sourceId: 'fresh', sourceLabel: 'Fresh', mangaId: 'confirmed', mangaTitle: entry.title });
+        const url = `/api/library/${entry.id}`;
+        const applied = await app.inject({ method: 'POST', url: `${url}/rematch/confirm`, payload: { apply: true } });
+        expect(applied.statusCode).toBe(200);
+        expect(store.getEntry(entry.id)).toMatchObject({ sourceId: 'fresh', chapterCount: 2 });
+        const undone = await app.inject({ method: 'POST', url: `${url}/migration/rollback` });
+        expect(undone.statusCode).toBe(200);
+        expect(store.getEntry(entry.id)).toMatchObject({ sourceId: 'old', chapterCount: 1 });
+    });
+
     it('answers 409 while a queued job exists, migrates once it is gone', async () => {
         const { entry } = await store.addEntry({ sourceId: 'old', mangaId: 'm1', title: 'Guarded', backlog: 'grab' });
         expect(entry.sourceId).toBe('old');

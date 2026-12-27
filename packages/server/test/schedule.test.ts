@@ -324,8 +324,8 @@ describe('scheduler check-failure wave', () => {
 });
 
 describe('scheduler stalled-source detection pass', () => {
-    it('probes stalled candidates and records the back-off outcome', async () => {
-        const suggestIfStalled = vi.fn().mockResolvedValueOnce('miss').mockResolvedValueOnce('suggested');
+    it.each(['suggested', 'migrated'])('resets the stalled probe back-off for a %s outcome', async outcome => {
+        const suggestIfStalled = vi.fn().mockResolvedValueOnce('miss').mockResolvedValueOnce(outcome);
         const recordStalenessProbe = vi.fn();
         const found = { id: 31, sourceId: 'src', title: 'Found', sourceLabel: 'Source' } as unknown as LibraryEntryDto;
         const store = {

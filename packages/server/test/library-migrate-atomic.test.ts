@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Database } from '../src/db.js';
+import { FailoverService } from '../src/library/failover.js';
 import { LibraryStore } from '../src/library/store.js';
 
 let tmpDir: string;
@@ -82,6 +83,48 @@ function snapshotCount(entryId: number): number {
 }
 
 describe('migrateEntry failure atomicity', () => {
+    it('rejects a listing filtered down to zero chapters before taking a snapshot', async () => {
+        adapters.empty = { label: 'Empty', getChapters: async () => [] };
+        const { entry } = await store.addEntry({ sourceId: 'old', mangaId: 'no-chapters', title: 'No Chapters', backlog: 'ignore' });
+        await expect(store.migrateEntry(entry.id, { sourceId: 'empty', sourceLabel: 'Empty', mangaId: 'zero', mangaTitle: entry.title })).rejects.toThrow(
+            'Aucun chapitre'
+        );
+        expect(entryRow(entry.id).source_id).toBe('old');
+        expect(snapshotCount(entry.id)).toBe(0);
+    });
+
+    it.each(['queued', 'downloading'])('leaves a job that became %s during the page check untouched', async status => {
+        const { entry } = await store.addEntry({ sourceId: 'old', mangaId: status, title: 'Active Series', backlog: 'ignore' });
+        const afterMigrate = vi.fn();
+        const target = {
+            label: 'Busy',
+            searchMangas: async () => [{ id: 'target', title: entry.title }],
+            getChapters: async () => Array.from({ length: 10 }, (_, i) => ({ id: String(i), title: `Chapter ${i + 1}` })),
+            getPages: async () => {
+                const now = new Date().toISOString();
+                database.db
+                    .prepare(`INSERT INTO download_jobs (entry_id, source_id, manga_id, chapter_id, manga_title, chapter_title, status, created_at, updated_at)
+                    VALUES (?, 'old', ?, 'o1', ?, 'Chapter 1', ?, ?, ?)`)
+                    .run(entry.id, status, entry.title, status, now, now);
+                return ['page'];
+            }
+        };
+        const service = new FailoverService({
+            registry: { get: async () => target } as never,
+            store,
+            listSources: async () => [{ id: 'busy', label: 'Busy', kind: 'native', tags: [] }],
+            getPreferredLanguages: () => [],
+            isDetectionEnabled: () => true,
+            isAutoMigrateExactEnabled: () => true,
+            afterMigrate
+        });
+        expect(await service.suggestIfIncomplete(entry, entry.chapterCount)).toBe('miss');
+        expect(database.db.prepare('SELECT status FROM download_jobs WHERE entry_id = ?').get(entry.id)).toEqual({ status });
+        expect(entryRow(entry.id).source_id).toBe('old');
+        expect(snapshotCount(entry.id)).toBe(0);
+        expect(afterMigrate).not.toHaveBeenCalled();
+    });
+
     it('keeps the entry and its chapters untouched when the new source fails to list', async () => {
         const { entry } = await store.addEntry({ sourceId: 'old', mangaId: 'm-broken', title: 'Broken Target', backlog: 'ignore' });
         store.markChapter(entry.id, 'o1', 'downloaded', '/biblio/Broken Target/Chapter 1.cbz', 'test');
