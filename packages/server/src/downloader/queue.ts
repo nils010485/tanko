@@ -243,6 +243,7 @@ export class DownloadQueue {
         }
         if (row.status === 'queued') {
             this._update(jobId, { status: 'cancelled' });
+            this._publishStatus();
             // A queued job never enters _runJob, so its finally-block
             // notification must fire here or the library chapter stays 'queued' forever.
             this._notifyFinished(jobId);
@@ -641,6 +642,7 @@ export class DownloadQueue {
 
     private _startJob(row: JobRow): void {
         this._update(row.id, { status: 'downloading' });
+        this._publishStatus();
         this._runJob(row)
             .finally(() => {
                 const remaining = (this.activePerSource.get(row.source_id) ?? 1) - 1;
@@ -650,6 +652,7 @@ export class DownloadQueue {
                     this.activePerSource.delete(row.source_id);
                 }
                 this._schedule();
+                this._publishStatus();
             })
             .catch(error => {
                 // _runJob handles download errors internally - a rejection
@@ -799,10 +802,6 @@ export class DownloadQueue {
         this.opts.db.db.prepare(`UPDATE download_jobs SET ${fields.join(', ')} WHERE id = ?`).run(...values);
         const row = this.opts.db.db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(jobId) as unknown as JobRow;
         this.opts.events.publish({ type: 'job.updated', job: this._toDto(row) });
-        // status transitions change the queue counters - push them with the job
-        if (patch.status !== undefined) {
-            this._publishStatus();
-        }
     }
 
     /** Shared delete for finished jobs (history clear + retention prune):

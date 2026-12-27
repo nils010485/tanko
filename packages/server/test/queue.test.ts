@@ -159,7 +159,8 @@ afterAll(async () => {
 });
 
 describe('DownloadQueue', () => {
-    it('downloads a chapter and marks it completed', async () => {
+    it('downloads a chapter and broadcasts an idle queue after completion', async () => {
+        const spy = vi.spyOn(bus, 'publish');
         const { added } = queue.enqueue([
             {
                 sourceId: 'test-source',
@@ -172,6 +173,9 @@ describe('DownloadQueue', () => {
         expect(added).toBe(1);
 
         const row = await waitForJob(1, ['completed']);
+        const statuses = spy.mock.calls.map(([event]) => event).filter(event => event.type === 'queue.status');
+        spy.mockRestore();
+        expect(statuses.at(-1)?.status).toEqual({ paused: false, active: 0, queued: 0 });
         expect(row.pages_total).toBe(3);
         expect(row.pages_done).toBe(3);
 
