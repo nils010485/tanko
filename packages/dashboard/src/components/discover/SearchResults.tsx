@@ -1,7 +1,10 @@
 import type { MangaDto } from '@tanko/shared';
 import { Fragment, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n/index.js';
+import { emptyFilters, filterEntries } from '../../lib/discovery.js';
 import { rankTitles, type SearchResult, type SearchSort } from '../../lib/search-results.js';
+import { EmptyState } from '../ui.js';
+import { FilterBar } from './FilterBar.js';
 import { MangaResultCard } from './MangaResultCard.js';
 
 export function SearchResults({
@@ -23,12 +26,15 @@ export function SearchResults({
 }) {
     const { t } = useI18n();
     const [sort, setSort] = useState<SearchSort>('rel');
-    const ordered = useMemo(() => rankTitles(results, query, sort), [results, query, sort]);
+    const [filters, setFilters] = useState(emptyFilters);
+    const ordered = useMemo(() => rankTitles(filterEntries(results, filters, added), query, sort), [results, filters, added, query, sort]);
     return (
         <div className="space-y-3">
+            <FilterBar entries={results} value={filters} onChange={setFilters} />
+            {!ordered.length && <EmptyState title={t('discover.noMatch')} />}
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold tabular-nums">{t('discover.mergedCount', { n: results.length })}</h3>
-                {results.length > 1 && (
+                <h3 className="text-sm font-semibold tabular-nums">{t('discover.mergedCount', { n: ordered.length })}</h3>
+                {ordered.length > 1 && (
                     <select
                         aria-label={t('library.sortLabel')}
                         className="max-w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-xs text-muted"

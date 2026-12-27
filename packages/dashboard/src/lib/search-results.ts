@@ -2,10 +2,10 @@ import { type GlobalSearchSourceResultDto, type MangaDto, normalizeTitle, titleS
 
 export type SearchSort = 'rel' | 'title' | 'sources';
 
-export interface SearchResult {
+export interface SearchResult<T extends MangaDto = MangaDto> {
     key: string;
-    manga: MangaDto;
-    instances: MangaDto[];
+    manga: T;
+    instances: T[];
     sourceLabel: string;
     alsoOn: string[];
 }
@@ -16,25 +16,43 @@ function compareKeys(a: string, b: string) {
     return alphabet.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 }
 
-export function mergeTitles(groups: GlobalSearchSourceResultDto[]): SearchResult[] {
-    const byTitle = new Map<string, SearchResult>();
-    const sources = groups
-        .filter(group => group.status === 'ok' && !group.outOfLanguages)
-        .sort((a, b) => Number(b.kind === 'native') - Number(a.kind === 'native') || compareKeys(a.sourceId, b.sourceId));
-    for (const { sourceLabel, mangas } of sources) {
-        for (const manga of mangas) {
-            const key = normalizeTitle(manga.title) || manga.title;
-            const entry = byTitle.get(key);
-            if (!entry) {
-                byTitle.set(key, { key, manga, instances: [manga], sourceLabel, alsoOn: [] });
-                continue;
-            }
-            if (entry.instances.some(item => item.sourceId === manga.sourceId && item.id === manga.id)) continue;
-            if (!entry.instances.some(item => item.sourceId === manga.sourceId)) entry.alsoOn.push(sourceLabel);
+export const mangaKey = (manga: MangaDto) => `${manga.sourceId}:${manga.id}`;
+
+export function groupTitles<T extends MangaDto>(items: T[], labels: Map<string, string>): SearchResult<T>[] {
+    const titles = new Map<string, Map<string, string>>();
+    const ambiguous = new Set<string>();
+    const keyed = items.map(manga => {
+        const name = normalizeTitle(manga.title) || manga.title;
+        const bySource = titles.get(name) ?? new Map<string, string>();
+        if (bySource.has(manga.sourceId) && bySource.get(manga.sourceId) !== manga.id) ambiguous.add(name);
+        bySource.set(manga.sourceId, manga.id);
+        titles.set(name, bySource);
+        return { name, manga };
+    });
+    const merged = new Map<string, SearchResult<T>>();
+    for (const { name, manga } of keyed) {
+        const key = ambiguous.has(name) ? `id:${mangaKey(manga)}` : `title:${name}`;
+        const entry = merged.get(key);
+        const label = labels.get(manga.sourceId) ?? manga.sourceId;
+        if (!entry) {
+            merged.set(key, { key, manga, instances: [manga], sourceLabel: label, alsoOn: [] });
+        } else {
+            if (label !== entry.sourceLabel && !entry.alsoOn.includes(label)) entry.alsoOn.push(label);
             entry.instances.push(manga);
         }
     }
-    return [...byTitle.values()];
+    return [...merged.values()];
+}
+
+export function mergeTitles(groups: GlobalSearchSourceResultDto[]): SearchResult[] {
+    const sources = groups
+        .filter(group => group.status === 'ok' && !group.outOfLanguages)
+        .sort((a, b) => Number(b.kind === 'native') - Number(a.kind === 'native') || compareKeys(a.sourceId, b.sourceId));
+    const unique = new Map<string, MangaDto>();
+    for (const { mangas } of sources) {
+        for (const manga of mangas) unique.set(mangaKey(manga), manga);
+    }
+    return groupTitles([...unique.values()], new Map(sources.map(source => [source.sourceId, source.sourceLabel])));
 }
 
 export function rankTitles(results: SearchResult[], query: string, sort: SearchSort) {

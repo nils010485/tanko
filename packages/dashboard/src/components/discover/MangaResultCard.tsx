@@ -10,6 +10,7 @@ import { Button, Card } from '../ui.js';
 export function MangaResultCard({
     manga,
     sourceLabel,
+    release,
     alsoOn,
     sourceCount,
     isAdded,
@@ -21,6 +22,7 @@ export function MangaResultCard({
 }: {
     manga: MangaDto;
     sourceLabel: string;
+    release?: string;
     /** Other sources carrying the same title (merged global view). */
     alsoOn?: string[];
     sourceCount?: number;
@@ -46,7 +48,7 @@ export function MangaResultCard({
                 <button
                     type="button"
                     onClick={() => onChapters(manga)}
-                    className="line-clamp-2 text-left font-display text-[17px] font-bold leading-tight break-words hover:text-accent-soft sm:text-lg"
+                    className="line-clamp-2 max-w-full text-left font-display text-[17px] font-bold leading-tight wrap-anywhere hover:text-accent-soft sm:text-lg"
                     title={manga.title}
                 >
                     {manga.title}
@@ -54,6 +56,11 @@ export function MangaResultCard({
                 <span className="mt-1 max-w-full truncate text-xs text-muted" title={[sourceLabel, ...(alsoOn ?? [])].join(', ')}>
                     {sourceLabel}
                 </span>
+                {release && (
+                    <span className="mt-1 max-w-full truncate text-xs text-accent-soft" title={release}>
+                        {release}
+                    </span>
+                )}
                 {onCompare && sourceCount && sourceCount > 1 ? (
                     <button type="button" className="mt-1 text-left text-xs font-medium text-accent-soft hover:underline" onClick={onCompare}>
                         {t('discover.compare')} ({t('discover.sourceCount', { n: sourceCount })})

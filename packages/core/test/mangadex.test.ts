@@ -32,6 +32,56 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
+describe('MangaDex discovery', () => {
+    const options = { languages: ['fr'], limit: 24, offset: 24, signal: new AbortController().signal };
+    const date = '2025-01-02T03:04:05Z';
+    const manga = {
+        id: 'm',
+        attributes: {
+            title: { en: 'Title' },
+            createdAt: date,
+            availableTranslatedLanguages: ['fr', 'en'],
+            tags: [{ attributes: { group: 'genre', name: { en: 'Drama' } } }, { attributes: { group: 'format', name: { en: 'Color' } } }]
+        },
+        relationships: [{ type: 'cover_art', attributes: { fileName: 'a.jpg' } }]
+    };
+
+    it('uses the creation date and available languages for new series', async () => {
+        const fetch = stubFetch({ data: [manga], total: 25 });
+        const page = await new MangaDexConnector().discovery.newSeries(options);
+        expect(page).toMatchObject({
+            hasMore: false,
+            items: [{ date, genres: ['Drama'], languages: ['fr', 'en'], thumbnail: expect.stringContaining('a.jpg') }]
+        });
+        const query = new URL(String(fetch.mock.calls[0][0])).searchParams;
+        expect(query.get('order[createdAt]')).toBe('desc');
+        expect(query.get('availableTranslatedLanguage[]')).toBe('fr');
+        expect(query.get('offset')).toBe('24');
+    });
+
+    it('batches chapter metadata, ignoring future, unavailable and external releases', async () => {
+        const data = [
+            { chapter: '42' },
+            { chapter: '41' },
+            { readableAt: '2999-01-01' },
+            { externalUrl: 'external' },
+            { pages: 0 },
+            { isUnavailable: true }
+        ].map(attrs => ({
+            attributes: { readableAt: date, translatedLanguage: 'fr', ...attrs },
+            relationships: [{ type: 'manga', id: 'm' }]
+        }));
+        const fetch = stubFetch({ data: [manga] });
+        fetch.mockResolvedValueOnce(Response.json({ data, total: 80 }));
+        const page = await new MangaDexConnector().discovery.latest(options);
+        expect(page.hasMore).toBe(true);
+        expect(page.items.map(item => item.chapter)).toEqual(['42', '41']);
+        expect(page.items[0]).toMatchObject({ date, languages: ['fr'], genres: ['Drama'] });
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(new URL(String(fetch.mock.calls[1][0])).searchParams.getAll('ids[]')).toEqual(['m']);
+    });
+});
+
 describe('MangaDexConnector.getChapters language filter', () => {
     it('appends one translatedLanguage[] param per preferred language', async () => {
         const mock = stubFetch(chapterList(['en', 'en']));

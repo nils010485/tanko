@@ -28,6 +28,7 @@ import { LibraryStore } from './library/store.js';
 import { registerActivityRoutes } from './routes/activity.js';
 import { registerCacheRoutes } from './routes/cache.js';
 import { registerCoverRoutes } from './routes/covers.js';
+import { registerDiscoveryRoutes } from './routes/discovery.js';
 import { registerDownloadRoutes } from './routes/downloads.js';
 import { registerHealthRoutes } from './routes/health.js';
 import { registerImageRoutes } from './routes/images.js';
@@ -39,6 +40,7 @@ import {
     createIncompleteDetectionPref,
     createLanguagePreference,
     createStalledDetectionPref,
+    discoverySettings,
     globalSearchSourceIds,
     loadPersistedQueueSettings,
     PROXY_KEY,
@@ -404,7 +406,22 @@ registerSourceHealthRoutes(app, healthService);
 registerSourceUpdateRoutes(app, config, database, { registry: sourceRegistry, events, shutdown: () => shutdown('sources-update') });
 registerDownloadRoutes(app, queue, sourceRegistry, library);
 registerLibraryRoutes(app, library, scheduler, queue, events, failover, covers, jobs);
-registerSettingsRoutes(app, queue, database, covers);
+const cancelDisabledFeeds = registerDiscoveryRoutes(
+    app,
+    () => sourceRegistry.list(),
+    () => ({
+        ...discoverySettings(database),
+        languages: preferredLanguages(),
+        selected: globalSearchSourceIds(database),
+        hidden: healthService.getHiddenSet(),
+        hideAdult: hideAdultSourcesPref()
+    }),
+    cacheStore
+);
+registerSettingsRoutes(app, queue, database, covers, () => {
+    cancelDisabledFeeds();
+    events.publish({ type: 'sources.updated' });
+});
 registerCacheRoutes(app, cacheStore);
 registerCoverRoutes(app, covers);
 registerImageRoutes(app, sourceRegistry);

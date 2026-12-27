@@ -77,6 +77,12 @@ describe('library_alternatives (linked provenances)', () => {
         expect(store.listAlternatives(entry.id)).toHaveLength(1);
         await store.addAlternative(entry.id, { sourceId: 'mangadex', mangaId: 'md-2', title: 'Alice in Cypherland (Team B)' });
         expect(store.listAlternatives(entry.id)).toHaveLength(2);
+        expect(store.discoveryLinks()).toEqual(
+            expect.arrayContaining([
+                { entryId: entry.id, sourceId: 'kali', mangaId: 'm-alt' },
+                { entryId: entry.id, sourceId: 'mangadex', mangaId: 'md-1' }
+            ])
+        );
 
         expect(store.removeAlternative(entry.id, alternative?.id ?? 0)).toBe(true);
         expect(store.listAlternatives(entry.id)).toHaveLength(1);

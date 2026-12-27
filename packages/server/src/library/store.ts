@@ -467,6 +467,13 @@ export class LibraryStore {
         });
     }
 
+    discoveryLinks() {
+        return this.ctx.q.all<{ entryId: number; sourceId: string; mangaId: string }>(
+            `SELECT entry_id AS entryId, source_id AS sourceId, manga_id AS mangaId FROM library_alternatives
+             UNION ALL SELECT id, source_id, manga_id FROM library`
+        );
+    }
+
     listAlternatives(entryId: number): AlternativeRow[] {
         return this.ctx.q.all<AlternativeRow>('SELECT * FROM library_alternatives WHERE entry_id = ? ORDER BY added_at ASC', entryId);
     }

@@ -53,7 +53,9 @@ export function selectSourceSearchResults(
             id: manga.id,
             title: manga.title,
             url: manga.url,
-            thumbnail: manga.thumbnail
+            thumbnail: manga.thumbnail,
+            genres: manga.genres,
+            languages: manga.languages
         }))
     };
 }

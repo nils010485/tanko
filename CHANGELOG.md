@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.10.0
+
+### Discover
+
+- Browse recent chapter releases and newly added series in two optional tabs. MangaDex is the first supported source. Turn either tab off in **Settings > General**.
+- Filter loaded titles by source, language and genre, exclude genres or hide followed series. Switch between grid and list views and open chapters or follow a title without leaving Discover.
+- Load feeds on demand, cache source pages for ten minutes and share concurrent requests. Keep search available when a feed fails or is disabled.
+
 ## v0.9.1
 
 ### Setup wizard

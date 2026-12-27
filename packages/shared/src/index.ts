@@ -225,7 +225,27 @@ export interface SourcesUpdateStatus extends ConnectorsUpdateStatus {
     pack: SourcesPackStatus;
 }
 
+export type DiscoveryFeed = 'latest' | 'newSeries';
+
+export interface DiscoveryOptionsDto extends DiscoverySettings {
+    sources: { id: string; feeds: DiscoveryFeed[] }[];
+    languages: string[];
+}
+
+export interface DiscoveryItemDto extends MangaDto {
+    date: string;
+    chapter?: string;
+}
+
+export interface DiscoveryPageDto {
+    items: DiscoveryItemDto[];
+    hasMore: boolean;
+    failed: string[];
+}
+
 export interface MangaDto {
+    languages?: string[];
+    genres?: string[];
     sourceId: string;
     id: string;
     title: string;
@@ -493,7 +513,12 @@ export interface ProxyTestResultDto {
 }
 
 /** Response of GET /api/settings (diskUsedBytes is absent on PATCH). */
-export interface AppSettingsResponseDto {
+export interface DiscoverySettings {
+    showLatestChapters: boolean;
+    showNewSeries: boolean;
+}
+
+export interface AppSettingsResponseDto extends DiscoverySettings {
     queue: QueueSettingsDto;
     preferredLanguages: string[];
     globalSearchSourceIds?: string[];

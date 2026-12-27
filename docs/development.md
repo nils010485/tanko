@@ -11,7 +11,7 @@ The image also works with Podman. Use `podman build -t tanko .` or `podman-compo
 To build directly from GitHub without cloning, use the versioned tag once it is published there. The `main` branch can lag the release, and `latest` is not a reliable release pin.
 
 ```sh
-docker build -t tanko:v0.9.1 'https://github.com/nils010485/tanko.git#v0.9.1'
+docker build -t tanko:v0.10.0 'https://github.com/nils010485/tanko.git#v0.10.0'
 docker build -t tanko:main 'https://github.com/nils010485/tanko.git#main'
 ```
 

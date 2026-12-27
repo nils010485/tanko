@@ -66,6 +66,8 @@ export function registerLibraryEntriesRoutes(app: FastifyInstance, deps: Library
         return entries.map(entry => (covered.has(entry.id) ? { ...entry, coverUrl: `/api/library/${entry.id}/cover` } : entry));
     };
 
+    app.get('/api/library/discovery-links', async () => store.discoveryLinks());
+
     app.get<{ Querystring: { hidden?: string } }>('/api/library', async request =>
         listDecorated(request.query.hidden === '1' || request.query.hidden === 'true' ? true : undefined)
     );

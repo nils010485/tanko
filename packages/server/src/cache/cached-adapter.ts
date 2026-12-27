@@ -55,6 +55,10 @@ export class CachedSourceAdapter implements SourceAdapter {
         return pending;
     }
 
+    get discovery() {
+        return this.inner.discovery;
+    }
+
     get id(): string {
         return this.inner.id;
     }

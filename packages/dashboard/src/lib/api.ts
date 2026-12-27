@@ -12,6 +12,10 @@ import type {
     ChapterDto,
     ConnectorsUpdateInfo,
     DeadSeriesDto,
+    DiscoveryFeed,
+    DiscoveryOptionsDto,
+    DiscoveryPageDto,
+    DiscoverySettings,
     DownloadsPageDto,
     GlobalSearchStatusDto,
     ImportJobStatusDto,
@@ -211,6 +215,9 @@ export type SchedulePatch = Partial<Omit<ScheduleSettingsDto, 'notifications'>> 
 
 export const api = {
     // sources
+    discoveryLinks: () => request<Array<{ sourceId: string; mangaId: string; entryId: number }>>('/api/library/discovery-links'),
+    discoveryOptions: (signal: AbortSignal) => request<DiscoveryOptionsDto>('/api/discovery/options', { signal }),
+    discoveryPage: (feed: DiscoveryFeed, page: number, signal: AbortSignal) => request<DiscoveryPageDto>(`/api/discovery/${feed}?page=${page}`, { signal }),
     sources: (force = false) => getCachedSources(force),
     hideBroken: () =>
         request<{ hidden: number }>('/api/sources/hide-broken', { method: 'POST' }).then(result => {
@@ -358,7 +365,7 @@ export const api = {
     completeSetup: () => request<{ ok: boolean }>('/api/settings/setup/complete', { method: 'POST' }),
     settings: () => request<AppSettingsResponseDto>('/api/settings'),
     updateSettings: (
-        patch: Partial<QueueSettingsDto> & {
+        patch: Partial<QueueSettingsDto & DiscoverySettings> & {
             preferredLanguages?: string[];
             globalSearchSourceIds?: string[];
             uiLanguage?: 'en' | 'fr';
@@ -370,18 +377,20 @@ export const api = {
             proxy?: Partial<ProxySettingsDto>;
         }
     ) =>
-        request<{
-            queue: QueueSettingsDto;
-            preferredLanguages: string[];
-            globalSearchSourceIds: string[];
-            uiLanguage: 'en' | 'fr';
-            useFirstChapterCovers: boolean;
-            incompleteSourceDetection: boolean;
-            stalledSourceDetection: boolean;
-            autoMigrateExactMatch: boolean;
-            hideAdultSources: boolean;
-            proxy: ProxySettingsDto;
-        }>('/api/settings', {
+        request<
+            DiscoverySettings & {
+                queue: QueueSettingsDto;
+                preferredLanguages: string[];
+                globalSearchSourceIds: string[];
+                uiLanguage: 'en' | 'fr';
+                useFirstChapterCovers: boolean;
+                incompleteSourceDetection: boolean;
+                stalledSourceDetection: boolean;
+                autoMigrateExactMatch: boolean;
+                hideAdultSources: boolean;
+                proxy: ProxySettingsDto;
+            }
+        >('/api/settings', {
             method: 'PATCH',
             body: JSON.stringify(patch)
         }),

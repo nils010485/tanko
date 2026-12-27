@@ -4,7 +4,24 @@
  * of the service (library, downloader, scheduler, API) is source-agnostic.
  */
 
+import type { DiscoveryFeed } from '@tanko/shared';
+
+export interface DiscoveryItem extends MangaInfo {
+    date: string;
+    chapter?: string;
+}
+
+export interface DiscoveryOptions {
+    languages: string[];
+    offset: number;
+    limit: number;
+    signal: AbortSignal;
+}
+
+export type DiscoveryMethods = Partial<Record<DiscoveryFeed, (options: DiscoveryOptions) => Promise<{ items: DiscoveryItem[]; hasMore: boolean }>>>;
+
 export interface MangaInfo {
+    genres?: string[];
     /** Source-scoped identifier (legacy: connector manga id, native: url or slug). */
     id: string;
     title: string;
@@ -45,6 +62,7 @@ export interface ChapterOptions {
 }
 
 export interface SourceAdapter {
+    readonly discovery?: DiscoveryMethods;
     readonly id: string;
     readonly label: string;
     readonly tags: string[];

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import type { ProxySettingsDto } from '@tanko/shared';
+import type { DiscoverySettings, ProxySettingsDto } from '@tanko/shared';
 import type { FastifyInstance } from 'fastify';
 import type { Database } from '../db.js';
 import type { DownloadQueue, QueueSettings } from '../downloader/queue.js';
@@ -19,16 +19,18 @@ const AUTO_MIGRATE_EXACT_KEY = 'auto-migrate-exact';
 const HIDE_ADULT_SOURCES_KEY = 'hide-adult-sources';
 export const PROXY_KEY = 'proxy';
 
-/** Opt-in boolean flags sharing the same validate/persist/read logic:
- *  PATCH body field → KV store key. */
+const DISCOVERY_FLAGS = [
+    { field: 'showLatestChapters', key: 'show-latest-chapters', defaultValue: true },
+    { field: 'showNewSeries', key: 'show-new-series', defaultValue: true }
+] as const;
+
 const BOOLEAN_FLAGS = [
+    ...DISCOVERY_FLAGS,
     { field: 'incompleteSourceDetection', key: INCOMPLETE_DETECTION_KEY },
     { field: 'stalledSourceDetection', key: STALLED_DETECTION_KEY },
     { field: 'autoMigrateExactMatch', key: AUTO_MIGRATE_EXACT_KEY },
     { field: 'hideAdultSources', key: HIDE_ADULT_SOURCES_KEY }
 ] as const;
-
-type BooleanFlagField = (typeof BOOLEAN_FLAGS)[number]['field'];
 
 export type UiLanguage = 'en' | 'fr';
 
@@ -42,9 +44,12 @@ function readJsonSetting<T>(db: Database, key: string, fallback: T): T {
     }
 }
 
-/** Current value of every opt-in boolean flag (served by GET/PATCH /api/settings). */
-function readBooleanFlags(db: Database): Record<BooleanFlagField, boolean> {
-    return Object.fromEntries(BOOLEAN_FLAGS.map(({ field, key }) => [field, readJsonSetting<boolean>(db, key, false)])) as Record<BooleanFlagField, boolean>;
+function readBooleanFlags<Field extends string>(db: Database, flags: readonly { field: Field; key: string; defaultValue?: boolean }[]): Record<Field, boolean> {
+    return Object.fromEntries(flags.map(({ field, key, defaultValue = false }) => [field, readJsonSetting(db, key, defaultValue)])) as Record<Field, boolean>;
+}
+
+export function discoverySettings(db: Database): DiscoverySettings {
+    return readBooleanFlags(db, DISCOVERY_FLAGS);
 }
 
 /** Queue settings persisted in the KV store. Legacy installs (single global
@@ -197,7 +202,7 @@ export async function directorySize(directory: string): Promise<number> {
     return compute;
 }
 
-export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueue, db: Database, covers?: CoverService): void {
+export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueue, db: Database, covers?: CoverService, onDiscoveryChange?: () => void): void {
     const getLanguages = createLanguagePreference(db);
 
     app.post('/api/settings/setup/complete', async () => {
@@ -216,7 +221,7 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
             uiLanguage: readUiLanguage(db),
             useFirstChapterCovers: covers?.isEnabled() ?? false,
             proxy: publicProxySettings(db),
-            ...readBooleanFlags(db)
+            ...readBooleanFlags(db, BOOLEAN_FLAGS)
         };
     });
 
@@ -226,7 +231,7 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
     });
 
     app.patch<{
-        Body: Partial<QueueSettings> & {
+        Body: Partial<QueueSettings & DiscoverySettings> & {
             preferredLanguages?: string[] | string;
             globalSearchSourceIds?: string[];
             uiLanguage?: string;
@@ -318,6 +323,13 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
                 db.kvSet(key, JSON.stringify(body[field]));
             }
         }
+        if (
+            ids !== undefined ||
+            body.preferredLanguages !== undefined ||
+            body.hideAdultSources !== undefined ||
+            DISCOVERY_FLAGS.some(({ field }) => body[field] !== undefined)
+        )
+            onDiscoveryChange?.();
         if (body.useFirstChapterCovers !== undefined && covers) {
             const previous = covers.isEnabled();
             covers.setEnabled(body.useFirstChapterCovers);
@@ -346,7 +358,7 @@ export function registerSettingsRoutes(app: FastifyInstance, queue: DownloadQueu
             uiLanguage: readUiLanguage(db),
             useFirstChapterCovers: covers?.isEnabled() ?? false,
             proxy: publicProxySettings(db),
-            ...readBooleanFlags(db)
+            ...readBooleanFlags(db, BOOLEAN_FLAGS)
         };
     });
 }

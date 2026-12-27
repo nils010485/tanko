@@ -136,6 +136,8 @@ const SEARCH = [
 const ROUTES = {
     'GET /api/bootstrap': { authEnabled: false },
     'GET /api/library': LIBRARY,
+    'GET /api/library/discovery-links': LIBRARY.map(({ id, sourceId, mangaId }) => ({ entryId: id, sourceId, mangaId })),
+    'GET /api/discovery/options': { showLatestChapters: true, showNewSeries: true, sources: [], languages: ['en'] },
     'GET /api/library/covers/status': { enabled: true, running: false, total: 5, done: 5, failed: 0, skipped: 0 },
     'GET /api/downloads': { jobs: [], total: 0, counts: {} },
     'GET /api/downloads/status': { paused: false, active: 0, queued: 0 },

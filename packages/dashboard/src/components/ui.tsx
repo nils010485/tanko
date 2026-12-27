@@ -124,12 +124,13 @@ export function ProgressBar({ value, tone = 'orange' }: { value: number; tone?: 
     );
 }
 
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (value: boolean) => void; label?: string }) {
+export function Toggle({ checked, onChange, label, ariaLabel }: { checked: boolean; onChange: (value: boolean) => void; label?: string; ariaLabel?: string }) {
     return (
         <label className="flex flex-none cursor-pointer select-none items-center gap-2">
             <button
                 type="button"
                 role="switch"
+                aria-label={ariaLabel}
                 aria-checked={checked}
                 onClick={() => onChange(!checked)}
                 className={`relative h-5 w-9 flex-none rounded-full transition-colors ${checked ? 'bg-accent' : 'bg-line'}`}
@@ -192,15 +193,17 @@ export function Select({
     value,
     onChange,
     options,
+    ariaLabel,
     className = ''
 }: {
     value: string;
     onChange: (value: string) => void;
     options: Array<{ value: string; label: string }>;
+    ariaLabel?: string;
     className?: string;
 }) {
     return (
-        <select value={value} onChange={event => onChange(event.target.value)} className={`${fieldClasses} ${className}`}>
+        <select aria-label={ariaLabel} value={value} onChange={event => onChange(event.target.value)} className={`${fieldClasses} ${className}`}>
             {options.map(option => (
                 <option key={option.value} value={option.value}>
                     {option.label}

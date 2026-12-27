@@ -5,7 +5,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Database } from '../src/db.js';
 import { DownloadQueue } from '../src/downloader/queue.js';
-import { readUiLanguage, registerSettingsRoutes } from '../src/routes/settings.js';
+import { discoverySettings, readUiLanguage, registerSettingsRoutes } from '../src/routes/settings.js';
 import { applyProxy } from '../src/util/proxy.js';
 import { EventBus } from '../src/ws.js';
 
@@ -40,6 +40,30 @@ afterAll(async () => {
     database.close();
     await app.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+describe('discovery settings', () => {
+    it('defaults to both tabs and persists independent changes', async () => {
+        const get = async () => (await app.inject({ method: 'GET', url: '/api/settings' })).json();
+        expect(await get()).toMatchObject({ showLatestChapters: true, showNewSeries: true });
+        for (const [showLatestChapters, showNewSeries] of [
+            [false, true],
+            [false, false],
+            [true, false],
+            [true, true]
+        ]) {
+            const payload = { showLatestChapters, showNewSeries };
+            expect((await app.inject({ method: 'PATCH', url: '/api/settings', payload })).statusCode).toBe(200);
+            expect(await get()).toMatchObject(payload);
+            const reopened = new Database(tmpDir);
+            try {
+                expect(discoverySettings(reopened)).toEqual(payload);
+            } finally {
+                reopened.close();
+            }
+        }
+        expect((await app.inject({ method: 'PATCH', url: '/api/settings', payload: { showLatestChapters: 'off' } })).statusCode).toBe(400);
+    });
 });
 
 describe('settings: ui language', () => {

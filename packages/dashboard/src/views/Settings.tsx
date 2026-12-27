@@ -60,6 +60,8 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
     const [detectStalled, setDetectStalled] = useState(false);
     const [autoMigrateExact, setAutoMigrateExact] = useState(false);
     const [hideAdult, setHideAdult] = useState(false);
+    const [latest, setLatest] = useState(true);
+    const [newSeries, setNewSeries] = useState(true);
     const [proxy, setProxy] = useState<ProxySettingsDto>(DIRECT_PROXY);
     const [savedProxy, setSavedProxy] = useState<ProxySettingsDto>(DIRECT_PROXY);
     const [proxyTest, setProxyTest] = useState<ProxyTestResultDto | null>(null);
@@ -90,6 +92,8 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
             setDetectStalled(data.stalledSourceDetection ?? false);
             setAutoMigrateExact(data.autoMigrateExactMatch ?? false);
             setHideAdult(data.hideAdultSources ?? false);
+            setLatest(data.showLatestChapters);
+            setNewSeries(data.showNewSeries);
             setProxy(data.proxy ?? DIRECT_PROXY);
             setSavedProxy(data.proxy ?? DIRECT_PROXY);
             setUpdateStatus(status);
@@ -341,6 +345,23 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
                                     options={LANGUAGES.map(item => ({ value: item.value, label: item.label }))}
                                 />
                             </SettingRow>
+                            <fieldset className="min-w-0 pt-3">
+                                <legend className="pt-4 text-sm font-semibold">{t('discover.title')}</legend>
+                                <SettingRow label={t('discover.latest')} hint={t('settings.latestHint')}>
+                                    <Toggle
+                                        ariaLabel={t('discover.latest')}
+                                        checked={latest}
+                                        onChange={value => applyToggle(latest, value, { showLatestChapters: value }, setLatest)}
+                                    />
+                                </SettingRow>
+                                <SettingRow label={t('discover.newSeries')} hint={t('settings.newSeriesHint')}>
+                                    <Toggle
+                                        ariaLabel={t('discover.newSeries')}
+                                        checked={newSeries}
+                                        onChange={value => applyToggle(newSeries, value, { showNewSeries: value }, setNewSeries)}
+                                    />
+                                </SettingRow>
+                            </fieldset>
                             <SettingRow label={t('settings.useFirstChapterCovers')} hint={t('settings.useFirstChapterCoversHint')}>
                                 <Toggle checked={useCovers} onChange={toggleCovers} />
                             </SettingRow>

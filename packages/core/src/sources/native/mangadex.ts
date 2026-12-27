@@ -7,7 +7,7 @@
  */
 
 import { retryAfterMs } from '../../shims/request.js';
-import type { ChapterInfo, ChapterOptions, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
+import type { ChapterInfo, ChapterOptions, DiscoveryItem, DiscoveryOptions, HealthResult, MangaInfo, PageList, SourceAdapter } from '../types.js';
 import { SourceError } from '../types.js';
 import { checkHealthViaProbe, createThrottle } from './http.js';
 
@@ -36,6 +36,8 @@ interface MangadexMangaAttributes {
     title?: MangadexLocalizedString;
     altTitles?: MangadexLocalizedString[];
     availableTranslatedLanguages?: string[];
+    createdAt?: string;
+    tags?: Array<{ attributes?: { group?: string; name?: MangadexLocalizedString } }>;
 }
 interface MangadexChapterAttributes {
     chapter?: string;
@@ -43,13 +45,17 @@ interface MangadexChapterAttributes {
     volume?: string;
     translatedLanguage?: string;
     externalUrl?: string;
+    readableAt?: string;
+    isUnavailable?: boolean;
+    pages?: number;
 }
 interface MangadexEntity<A> {
     id: string;
     attributes?: A;
-    relationships?: Array<{ type: string; attributes?: { fileName?: string } }>;
+    relationships?: Array<{ id?: string; type: string; attributes?: { fileName?: string } }>;
 }
 interface MangadexListResponse<A> {
+    total?: number;
     data?: Array<MangadexEntity<A>>;
 }
 interface MangadexAtHomeResponse {
@@ -66,12 +72,95 @@ function safeAtHomeSegment(value: string): boolean {
     return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) && !value.includes('..');
 }
 
+function genresOf(attributes: MangadexMangaAttributes): string[] {
+    return (attributes.tags ?? []).flatMap(tag => {
+        const name = tag.attributes?.name?.en?.trim();
+        return name && (tag.attributes?.group === 'genre' || tag.attributes?.group === 'theme') ? [name] : [];
+    });
+}
+
+function availableDate(iso?: string) {
+    return iso && Date.parse(iso) <= Date.now() ? iso : undefined;
+}
+
 export class MangaDexConnector implements SourceAdapter {
     readonly kind = 'native' as const;
     readonly id = 'mangadex';
     readonly label = 'MangaDex';
     readonly tags = ['manga', 'multi-lingual', 'high-quality'];
     readonly url = 'https://mangadex.org';
+
+    readonly discovery = {
+        latest: (options: DiscoveryOptions) => this.discover(options, true),
+        newSeries: (options: DiscoveryOptions) => this.discover(options, false)
+    };
+
+    private mangaInfo(manga: MangadexEntity<MangadexMangaAttributes>): MangaInfo {
+        const attributes = manga.attributes ?? {};
+        return {
+            id: manga.id,
+            title: this._pickTitle(attributes),
+            url: `${this.url}/title/${manga.id}`,
+            thumbnail: this._coverUrl(manga),
+            languages: attributes.availableTranslatedLanguages?.filter(Boolean),
+            genres: genresOf(attributes)
+        };
+    }
+
+    private async discover({ languages, offset, limit, signal }: DiscoveryOptions, latest: boolean) {
+        const url = new URL(latest ? '/chapter' : '/manga', API);
+        url.searchParams.set('limit', String(limit));
+        url.searchParams.set('offset', String(offset));
+        url.searchParams.set(latest ? 'order[readableAt]' : 'order[createdAt]', 'desc');
+        for (const language of languages) {
+            for (const code of [language, ...(REGIONAL_LANGUAGES[language] ?? [])]) {
+                url.searchParams.append(latest ? 'translatedLanguage[]' : 'availableTranslatedLanguage[]', code);
+            }
+        }
+        const items: DiscoveryItem[] = [];
+        const more = (total?: number) => (total === undefined ? false : offset + limit < Math.min(total, 10000));
+        if (!latest) {
+            url.searchParams.set('hasAvailableChapters', 'true');
+            url.searchParams.append('includes[]', 'cover_art');
+            const result = await this._fetch<MangadexListResponse<MangadexMangaAttributes>>(url, 0, signal);
+            for (const manga of result.data ?? []) {
+                const date = availableDate(manga.attributes?.createdAt);
+                const info = this.mangaInfo(manga);
+                if (date && info.title) items.push({ ...info, date });
+            }
+            return { items, hasMore: more(result.total) };
+        }
+
+        url.searchParams.set('includeFutureUpdates', '0');
+        url.searchParams.set('includeExternalUrl', '0');
+        const result = await this._fetch<MangadexListResponse<MangadexChapterAttributes>>(url, 0, signal);
+        const chapters = (result.data ?? []).flatMap(item => {
+            const id = item.relationships?.find(relation => relation.type === 'manga')?.id;
+            const attrs = item.attributes;
+            const date = availableDate(attrs?.readableAt);
+            if (!id || !date || !attrs || attrs.externalUrl || attrs.isUnavailable || attrs.pages === 0) return [];
+            return [{ id, date, attrs }];
+        });
+        if (chapters.length) {
+            const batch = new URL('/manga', API);
+            batch.searchParams.set('limit', String(limit));
+            batch.searchParams.append('includes[]', 'cover_art');
+            for (const id of new Set(chapters.map(chapter => chapter.id))) batch.searchParams.append('ids[]', id);
+            const response = await this._fetch<MangadexListResponse<MangadexMangaAttributes>>(batch, 0, signal);
+            const byId = new Map(response.data?.map(manga => [manga.id, this.mangaInfo(manga)]));
+            for (const { id, date, attrs } of chapters) {
+                const info = byId.get(id);
+                if (!info?.title) continue;
+                items.push({
+                    ...info,
+                    date,
+                    chapter: attrs.chapter || attrs.title || undefined,
+                    languages: attrs.translatedLanguage ? [attrs.translatedLanguage] : []
+                });
+            }
+        }
+        return { items, hasMore: more(result.total) };
+    }
 
     async initialize(): Promise<void> {
         // stateless API, nothing to warm up
@@ -90,16 +179,9 @@ export class MangaDexConnector implements SourceAdapter {
         const results: MangaInfo[] = [];
         for (const manga of json.data || []) {
             const attributes = manga.attributes || {};
-            const titles = [...new Set([this._pickTitle(attributes), ...this._altTitles(attributes)].filter(Boolean))];
-            for (const title of titles) {
-                results.push({
-                    id: manga.id,
-                    title,
-                    url: `${this.url}/title/${manga.id}`,
-                    thumbnail: this._coverUrl(manga),
-                    languages: attributes.availableTranslatedLanguages?.filter(Boolean)
-                });
-            }
+            const info = this.mangaInfo(manga);
+            const titles = new Set([info.title, ...this._altTitles(attributes)].filter(Boolean));
+            for (const title of titles) results.push({ ...info, title });
         }
         return options?.languages?.length ? this._withReadableChapters(results, options.languages) : results;
     }
@@ -294,14 +376,14 @@ export class MangaDexConnector implements SourceAdapter {
     /** ~4 req/s to stay well under the public API rate limit. */
     private readonly _throttle = createThrottle(250);
 
-    private async _fetch<T>(url: URL, attempt = 0): Promise<T> {
+    private async _fetch<T>(url: URL, attempt = 0, signal?: AbortSignal): Promise<T> {
         await this._throttle();
         let retryAfter: number | undefined;
         let retryable = true;
         try {
             const response = await fetch(url, {
                 headers: { 'User-Agent': UA, Accept: 'application/json' },
-                signal: AbortSignal.timeout(30000)
+                signal: signal ?? AbortSignal.timeout(30000)
             });
             if (response.status === 429 || response.status >= 500) {
                 // honor the server's Retry-After hint when it sent one
@@ -316,7 +398,7 @@ export class MangaDexConnector implements SourceAdapter {
             }
             return await response.json();
         } catch (error) {
-            if (retryable && attempt < 2) {
+            if (!signal && retryable && attempt < 2) {
                 await new Promise(resolve => setTimeout(resolve, retryAfter ?? 2000 * (attempt + 1)));
                 return this._fetch(url, attempt + 1);
             }
